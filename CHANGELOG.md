@@ -34,6 +34,14 @@ Issue and pull request numbers all refer to this repository, written in full.
   history. Each retry is a model call charged to the budget, not to `max_steps`, and a
   `malformed_retry` trace event records it. Retries spent, the last reply is used as before.
   0, the default, changes nothing.
+- **`tools.compact` keeps a long litellm-engine task under its context limit.** Once a
+  model call's prompt reaches `at_tokens`, every tool result but the newest `keep_recent`
+  (default 4) and longer than `min_chars` (default 1000) is replaced by a one-line stub
+  naming the call and how much it returned, so the model can make the call again. Message
+  order and tool call ids are kept, so any OpenAI-compatible server accepts the result,
+  and a `compact` trace event says what was removed. `at_tokens` must sit below
+  `tools.context_tokens`. Absent, nothing changes: every result is resent on every call,
+  as before. The prompt cache breaks once at each compaction.
 
 ## [0.11.1] — 2026-12-02
 
