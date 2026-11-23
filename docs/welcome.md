@@ -216,6 +216,11 @@ be started with its tool-call parser enabled; see vLLM's tool-calling docs for t
   a row has that call refused with a note to change course; one more ends the loop.
   **`tools.on_exhausted`**: `wrap_up` (the default) makes one last tool-free call for a
   partial answer, `stop` replies with the limit message.
+- **`tools.on_truncated`** (litellm engine): what a reply cut off by `max_tokens` with no
+  tool call becomes. `reply` (default) returns it marked `[reply truncated ...]`, as before;
+  `fail` returns it as a FAILED task (702); `continue` asks the model to carry on, bounded by
+  the task's time (and `max_steps` when set). A cut-off reply's tool calls are never run,
+  whatever this says: each gets an error result asking the model to re-issue it.
 - **`model.budget.per_task_tokens`**: a token budget per task (litellm engine only).
 
 Both timeouts must be positive; a bundle can raise them, not turn them off.

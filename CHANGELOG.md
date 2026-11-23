@@ -13,6 +13,21 @@ Issue and pull request numbers all refer to this repository, written in full.
   and a `pypi` job uploads them by Trusted Publishing, after the image and the GitHub
   release. Before this, PyPI got a version only when someone uploaded
   it by hand, and 0.11.0 and 0.11.1 were missing until 2026-12-03 (issue #308).
+### Upgrading
+
+- **The litellm engine no longer runs the tool calls of a reply cut off by `max_tokens`.**
+  Their arguments may be truncated (a half-written file, a cut command), so each now gets an
+  error tool result telling the model to re-issue it, and the loop goes on. This includes
+  tool calls salvaged from text (`tools.salvage_text_calls`). A complete reply is unchanged.
+  A bundle that relied on a cut-off call running will see one extra step instead.
+
+### Added
+
+- **`tools.on_truncated`** (`reply`, `fail` or `continue`, default `reply`): what a reply
+  cut off by `max_tokens` with no tool call becomes on the litellm engine. `reply` keeps
+  today's behaviour; `fail` makes it a FAILED task with reason 702 so a caller can't take it
+  for finished work; `continue` asks the model to carry on, bounded by the task's time (and
+  by `tools.max_steps` when set).
 
 ## [0.11.1] — 2026-12-02
 
