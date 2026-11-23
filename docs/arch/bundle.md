@@ -1,8 +1,8 @@
 ---
 card: arch-card:daedalus-bundle
 updated: 2026-12-03
-anchor: src/daedalus/bundle.py sha=f4c5140a7d539f909f440f192460d6f8e94e9015
-anchor: docs/bundle.schema.json sha=e8dd3c964f159ed19351762b101edca22edc6312
+anchor: src/daedalus/bundle.py sha=c548dcc6d5935c6582572e347c0e567a400800c2
+anchor: docs/bundle.schema.json sha=ec38c7109d3a46460103cd8a8200d42d437126f0
 ---
 # bundle — agent.yaml schema and the bundle directory
 
@@ -23,7 +23,7 @@ INVARIANTS:
 - `tools.bind` (#247): {tool: {argument: dotted.metadata.path}}. Agent._run_engine_turn hides bound arguments from the listing the engine gets and overwrites them on every call, before the gates; a missing or empty value fails the call, never falls back to the model's value. A bind key matching no offered tool emits `bind_unmatched` per turn.
 - tools.on_truncated: reply|fail|continue, default reply (litellm engine); only for a max_tokens-cut reply with no tool call.
 - tools.retry_malformed (int, default 0, 0..5, litellm engine): off-the-record re-asks for unrunnable tool calls; 0 = off.
-- tools.compact (CompactSpec, litellm engine): at_tokens (gt 0, required in the block), keep_recent (default 4, ≥1), min_chars (default 1000, ≥0). None = off. ToolsSpec's validator refuses at_tokens ≥ context_tokens (the stop would always come first).
+- tools.compact (CompactSpec, litellm engine): at_tokens (gt 0, required in the block), keep_recent (default 4, ≥1), min_chars (default 1000, ≥0), target_ratio (default 0.5, 0<r<1). None = off. ToolsSpec's validator refuses at_tokens ≥ context_tokens (the stop would always come first).
 - tools.salvage_text_calls (#200): None = on only when model.api_base is set; salvage reads only JSON inside <tool_call>/<tools> tags (engines/litellm.py).
 - Fields validated at load so a typo fails the bundle: slack `approvers` (list of U…/W… user ids), slack `wake` (mention|thread|channel; every slack block must agree), github.branch_prefix (a valid git ref component, default "daedalus"), memory.team (only "none"; "outbox" is refused because it was never built).
 - The schema lets `${VAR}` / `${VAR:-default}` placeholders stand in for enum, integer, number and boolean leaves (#132), so an editor accepts what interpolate() will expand.
