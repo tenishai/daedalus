@@ -26,6 +26,14 @@ Issue and pull request numbers all refer to this repository, written in full.
   and a `pypi` job uploads them by Trusted Publishing, after the image and the GitHub
   release. Before this, PyPI got a version only when someone uploaded
   it by hand, and 0.11.0 and 0.11.1 were missing until 2026-12-03 (issue #308).
+- **`tools.retry_malformed` asks again, off the record, when tool calls can't run.** A
+  litellm-engine reply whose calls name no offered tool, carry arguments that aren't JSON,
+  or leave out an argument the tool's schema requires is not run. The model is asked again,
+  up to `retry_malformed` times (at most 5), on a scratch copy of the history that holds
+  the bad reply and what was wrong with each call; only the reply finally used enters the
+  history. Each retry is a model call charged to the budget, not to `max_steps`, and a
+  `malformed_retry` trace event records it. Retries spent, the last reply is used as before.
+  0, the default, changes nothing.
 
 ## [0.11.1] — 2026-12-02
 
