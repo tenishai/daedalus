@@ -25,8 +25,18 @@ memory and no tool gateway still runs.
 
 > Status: 0.10.0, released. Bundle loader, runtime, CLI/A2A/Slack transports,
 > approvals and enforcement have all shipped. Design rationale:
-> [docs/design.md](docs/design.md) — where it disagrees with the code, the
+> [docs/design.md](https://github.com/tenishai/daedalus/blob/main/docs/design.md) — where it disagrees with the code, the
 > code is right.
+
+## Install
+
+daedalus is on PyPI as `tenish-daedalus` (Python 3.11 or newer):
+
+```bash
+pip install tenish-daedalus
+```
+
+The quickstart below installs from a clone, for development.
 
 ## Quickstart
 
@@ -37,7 +47,7 @@ Python 3.11+ and git. On Debian or Ubuntu, install the venv module first:
 git clone https://github.com/tenishai/daedalus.git
 cd daedalus
 python3 -m venv .venv && . .venv/bin/activate
-pip install -e .                    # not on PyPI yet
+pip install -e .
 ```
 
 Point it at a model. For any OpenAI-compatible endpoint (vLLM, ollama, a hosted gateway):
@@ -84,7 +94,7 @@ daedalus run  ./prudence     # serve its declared transports
 Same bundle, three runtimes — a chat REPL, an A2A endpoint, a Slack
 presence. Each turn runs on an engine: the built-in LiteLLM loop, or Claude Code
 (`--engine claude-code`, extra `tenish-daedalus[claude-code]`; read
-[docs/design.md](docs/design.md) §2.3b before giving it built-in tools). A bundle can ask
+[docs/design.md](https://github.com/tenishai/daedalus/blob/main/docs/design.md) §2.3b before giving it built-in tools). A bundle can ask
 for a model tier (`fast`, `balanced`, `best`) instead of a model, and each deployment maps
 the tiers once in a file named by `DAEDALUS_TIERS` (§1.2a). Every chat task's system
 prompt carries the current UTC time and weekday (§2.3a). A companion GUI is planned to
@@ -105,4 +115,4 @@ have had AI help.
 
 Copyright (C) 2026 tenish and the daedalus contributors
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/tenishai/daedalus/blob/main/LICENSE).
