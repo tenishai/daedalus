@@ -75,8 +75,10 @@ class Message(BaseModel):
     # Slack id when users.info cannot say more. Agent._messages puts it on a line
     # of its own above the text, so the text stays the person's own words for
     # the law hooks and recall (a hook may read the first email in a message as
-    # the subject of the ask). Set only by the Slack transport, for a person;
-    # task_from_a2a never sets it, so nothing on the wire can claim a sender.
+    # the subject of the ask). Set by the Slack transport, for a person, and by
+    # the agent for a turn the room relayed for a signed-in person
+    # (agent._label_room_sender, believed only under the room's verified sub);
+    # task_from_a2a never sets it, so nothing else on the wire can claim a sender.
     sender_label: str | None = None
 
 

@@ -6,7 +6,16 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **A message from the room's chat says who sent it.** A task may carry
+  `metadata.room_sender.email`, the signed-in person a room relayed the message for. The
+  model reads it as the same line a Slack message gets, `(From <email>, in the room's
+  chat.)`, so a rule that names people holds in chat as it does in Slack. It is believed
+  only on a task whose verified sub is on the operator allowlist (`auth.operator_subs`, by
+  default the room's `service:kobo` and `operator:*`); from any other caller, a colleague
+  agent included, the key is dropped. The line is not journaled and the law hooks and
+  recall still get the person's own words.
 
 ## [0.10.0] — 2026-11-28
 
