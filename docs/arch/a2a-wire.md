@@ -1,8 +1,8 @@
 ---
 card: arch-card:daedalus-a2a-wire
-updated: 2026-11-20
+updated: 2026-12-01
 anchor: src/daedalus/transports/a2a.py sha=008ff40cb4f919f069b7ccfb60ccca51a0ef4ec3
-anchor: src/daedalus/task.py sha=237214206ed3155b504aa9bba88c783fc2517fda
+anchor: src/daedalus/task.py sha=95d5cb19937081c5ab97c6cfae01a982ed8fb642
 anchor: src/daedalus/memory/teach.py sha=2422c4be556eedd59f5f0f0aa9ec46f08dfe5d63
 ---
 # a2a-wire — the agent as a callable peer (cabal, kobo)
@@ -22,7 +22,7 @@ INVARIANTS:
 - With `auth` configured, GET /events needs the same bearer token as the POSTs (401 + `WWW-Authenticate: Bearer` without one, #196); the card and /healthz stay open. With no `auth` block every route is open, /events included. Default bind 127.0.0.1:9200.
 - /events redacts on the wire, not on the bus: tool_call `arguments`, tool_result `content` and reasoning `text` go out as `<field>_chars` sizes unless DAEDALUS_TRACE_CONTENT=1 (a2a.wire_event). The in-process bus keeps content, because the Slack transport's progress lines and `run -v` read it there.
 - Images are NOT carried on the wire (task_to_a2a is text only).
-- `Message.sender_label` (who sent a Slack person's turn, shown to the model by Agent._messages) never crosses the wire either way: task_from_a2a builds each Message from role and text alone, so no caller can claim a sender, and task_to_a2a sends text only. The room's chat and a colleague's ask therefore carry no label.
+- `Message.sender_label` (who sent a Slack person's turn, shown to the model by Agent._messages) never crosses the wire either way: task_from_a2a builds each Message from role and text alone, so no caller can claim a sender, and task_to_a2a sends text only. A colleague's ask therefore carries no label. The room's chat gets one inside the agent, not on the wire: the room puts the signed-in person in metadata["room_sender"], and Agent._label_room_sender always removes that key and labels the newest user message only when the caller passes teach_authorized (the room's own token), so a colleague that sets the key is ignored.
 - The switchboard's own /a2a/tasks takes a routing envelope {target, task}; this one takes a bare Task. Same path, different dialect.
 - Task store is an in-process dict: tasks/get and taskId continuation do not survive restart.
 - A handler that raises or is cancelled leaves its stored task FAILED with reason 704 (a2a.run_handler / mark_failed, #201), never WORKING; the response is unchanged (500 `agent error: ...` on /a2a/tasks, -32000 on JSON-RPC). A run past the bundle's task_timeout comes back as an ordinary FAILED 704 task (Agent._loop), so it answers 200.

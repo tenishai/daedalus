@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import warnings
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -189,6 +190,39 @@ def _inbound_asker(task: Task, key: str) -> str | None:
         return None
     name = " ".join(raw.split())
     return name[:_ASKER_MAX] or None
+
+
+# Where the room says who typed a message it relays (kobo's chat and threads):
+# metadata["room_sender"] = {"email": ...}, the person's verified sign-in.
+ROOM_SENDER_KEY = "room_sender"
+_ROOM_EMAIL = re.compile(r"[^\s<>()@]+@[^\s<>()@]+\.[^\s<>()@]+")
+_ROOM_EMAIL_MAX = 254
+
+
+def _label_room_sender(task: Task, operator_subs: tuple[str, ...]) -> None:
+    """Label the newest turn with who sent it from the room's chat
+    (Message.sender_label), so a rule that names people holds there as it does
+    in Slack and the model knows whose question it is answering.
+
+    The key is taken off the task whoever sent it, and believed only on a task
+    whose verified sub is on the operator allowlist (teach_authorized): the
+    room relays for a signed-in person, and a colleague agent arrives under
+    its own sub, so it cannot name a person as the sender. A turn that already
+    has a label keeps it."""
+    from daedalus.memory.teach import teach_authorized
+
+    raw = task.metadata.pop(ROOM_SENDER_KEY, None)
+    if not isinstance(raw, dict) or not teach_authorized(task, operator_subs):
+        return
+    email = raw.get("email")
+    if not isinstance(email, str) or len(email) > _ROOM_EMAIL_MAX:
+        return
+    email = email.strip()
+    if not _ROOM_EMAIL.fullmatch(email) or not task.history:
+        return
+    newest = task.history[-1]
+    if newest.role == "user" and not newest.sender_label:
+        newest.sender_label = f"<{email}>, in the room's chat"
 
 
 def _with_inbound_note(messages: list[dict], asker: str | None) -> list[dict]:
@@ -796,6 +830,7 @@ class Agent:
         # the identical gap; both ends are fixed.
         current_delegation_depth.set(_inbound_depth(task, DEPTH_KEY))
         current_consult_asker.set(_inbound_asker(task, ASKED_BY_KEY))
+        _label_room_sender(task, self.operator_subs)
         # A BACKGROUND TASK SPAWNED BELOW THIS LINE INHERITS THE DEPTH, because
         # asyncio.create_task copies the current context (#40 r1 Nit, filed as
         # daedalus#42). _start_revision_pass does exactly that, and its own ask
