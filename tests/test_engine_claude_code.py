@@ -76,7 +76,7 @@ def test_options_keep_workspace_settings_out_and_only_our_tools_pre_approved(tmp
     assert o.allowed_tools == ["mcp__daedalus__files__read"]  # built-ins never pre-approved
     assert o.permission_mode == "default"
     assert o.system_prompt == "persona"
-    assert o.max_turns == 10
+    assert o.max_turns is None  # no count of turns unless the bundle sets one; time bounds it
     assert o.env["DAEDALUS_ENGINE_CHILD"] == "1"
     assert "CLAUDE_CONFIG_DIR" not in o.env
     assert o.cli_path is None  # the SDK then uses its bundled CLI (tenishai/agents#51)
@@ -255,7 +255,11 @@ async def test_an_error_result_still_reports_usage(tmp_path):
 
 async def test_running_out_of_turns_is_a_policy_stop(tmp_path):
     query = _fake_query(_result("error_max_turns", is_error=True, result=None))
-    task = await ClaudeCodeEngine(ClaudeCodeSpec(), query=query).run(_turn(tmp_path))
+    turn = _turn(tmp_path)
+    turn.spec.tools.max_steps = 10  # a bundle that asks for a count still gets one
+    engine = ClaudeCodeEngine(ClaudeCodeSpec(), query=query)
+    assert engine.options(turn, sdk, "persona").max_turns == 10
+    task = await engine.run(turn)
     assert task.state is TaskState.FAILED
     assert task.reason_code is ReasonCode.POLICY_VIOLATION
     assert "10 turns" in task.agent_text()
