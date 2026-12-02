@@ -2748,3 +2748,156 @@ async def test_a_channel_is_looked_up_once_an_hour_and_a_failed_read_again_soon(
             event(f"<@{SELF_ID}> hi", ts=ts, channel="C0NEW", channel_type="channel"), handler
         )
     assert api.place_lookups == [CH, "C0FAIL", "C0FAIL", "C0NEW", "C0NEW"]
+
+
+# ---- #305: a thread survives the process that was holding it ----
+#
+# The thread map is process memory; the journal on the memory volume holds every
+# completed turn under the same key. A new transport (a restart) reads a thread
+# back on its next reply instead of starting it blank -- and keeps following a
+# thread it was following.
+
+
+class JournalingEchoHandler(EchoHandler):
+    """Echoes like EchoHandler and journals each completed turn the way
+    Agent._journal_conversation does: text and sender only, no label, the
+    followed mark from the task's metadata, under the task's context id."""
+
+    def __init__(self, db_path):
+        super().__init__()
+        self.memory = type("Memory", (), {"db_path": db_path})()
+
+    async def handle_task(self, task: Task) -> Task:
+        from daedalus.memory import journal
+        from daedalus.task import FOLLOWED_KEY
+
+        result = await super().handle_task(task)
+        journal.record(
+            journal.journal_path(self.memory.db_path),
+            result.context_id,
+            [m.model_dump(exclude={"images", "sender_label"}, exclude_none=True)
+             for m in result.history],
+            followed=bool(result.metadata.get(FOLLOWED_KEY)),
+        )
+        return result
+
+
+def restarted(transport, api=None):
+    """A second transport with the first one's settings and nothing in memory:
+    what a new pod is."""
+    api = api or type(transport._api)()
+    again = SlackTransport(
+        CH, bot_token="xoxb", app_token="xapp", api=api, wake=transport.wake
+    )
+    again.user_id = transport.user_id
+    return again, api
+
+
+async def test_a_thread_continues_across_a_restart(tmp_path):
+    handler = JournalingEchoHandler(tmp_path / "techne.db")
+    transport, api, _ = make(handler=handler)
+    await transport.handle_event(event("first", ts="50.0"), handler)
+    await transport.handle_event(event("second", ts="51.0", thread="50.0"), handler)
+
+    again, api2 = restarted(transport)
+    assert again._threads == {}
+    await again.handle_event(event("try again", ts="52.0", thread="50.0"), handler)
+
+    task = handler.tasks[-1]
+    assert [m.text for m in task.history] == [
+        "first", "echo: first", "second", "echo: second", "try again", "echo: try again",
+    ]
+    assert task.context_id == "slack:C0MAIN:50.0"
+    # The read-back turns keep who said them, and get their label again (the
+    # label is never journaled; it is looked up like a live turn's).
+    first = task.history[0]
+    assert first.sender == "U1"
+    assert first.sender_label and "<@U1>" in first.sender_label
+    assert _reply_text(api2) == "echo: try again"
+    assert again._threads[(CH, "50.0")] is task
+
+
+async def test_without_a_memory_volume_a_restart_still_starts_the_thread_blank():
+    transport, api, handler = make()
+    await transport.handle_event(event("first", ts="50.0"), handler)
+
+    again, _ = restarted(transport)
+    await again.handle_event(event("try again", ts="52.0", thread="50.0"), handler)
+
+    assert [m.text for m in handler.tasks[-1].history] == ["try again", "echo: try again"]
+
+
+async def test_thread_mode_keeps_following_a_thread_across_a_restart(tmp_path):
+    handler = JournalingEchoHandler(tmp_path / "techne.db")
+    transport, api, _ = make_waking("thread")
+    await transport.handle_event(
+        event(f"<@{SELF_ID}> hey", ts="10.0", channel_type="channel"), handler
+    )
+
+    again, api2 = restarted(transport)
+    assert again._owned == {}
+    await again.handle_event(
+        event("and after the restart?", ts="11.0", thread="10.0", channel_type="channel"),
+        handler,
+    )
+
+    assert [m.text for m in handler.tasks[-1].history] == [
+        "hey", "echo: hey", "and after the restart?", "echo: and after the restart?",
+    ]
+    assert (CH, "10.0") in again._owned
+
+
+async def test_thread_mode_does_not_start_following_after_a_restart_what_it_never_did(tmp_path):
+    """A mention deep in someone else's thread is answered and journaled, but
+    never followed; a restart must not turn the journal row into a follow."""
+    handler = JournalingEchoHandler(tmp_path / "techne.db")
+    transport, api, _ = make_waking("thread")
+    await transport.handle_event(
+        event(f"<@{SELF_ID}> one thing", ts="21.0", thread="20.0", channel_type="channel"),
+        handler,
+    )
+    assert len(handler.tasks) == 1
+
+    again, api2 = restarted(transport)
+    await again.handle_event(
+        event("people talking", ts="22.0", thread="20.0", channel_type="channel"), handler
+    )
+
+    assert api2.posts == []
+    assert len(handler.tasks) == 1
+    assert (CH, "20.0") not in again._owned
+    # ...but the thread's history came back for the next mention in it.
+    history = again._threads[(CH, "20.0")].history
+    assert [m.text for m in history] == ["one thing", "echo: one thing"]
+
+
+async def test_the_journal_is_read_once_per_thread(tmp_path, monkeypatch):
+    """Every unmentioned reply in a busy thread the agent is not in reaches
+    the wake rule in `thread` mode; the journal answers once, not per reply."""
+    from daedalus.memory import journal
+
+    handler = JournalingEchoHandler(tmp_path / "techne.db")
+    transport, api, _ = make_waking("thread")
+    reads = []
+    real = journal.load
+
+    def counting(path, context_id, **kwargs):
+        reads.append(context_id)
+        return real(path, context_id, **kwargs)
+
+    monkeypatch.setattr(journal, "load", counting)
+    for ts in ("31.0", "32.0", "33.0"):
+        await transport.handle_event(
+            event("people talking", ts=ts, thread="30.0", channel_type="channel"), handler
+        )
+
+    assert api.posts == []
+    assert reads == ["slack:C0MAIN:30.0"]
+
+
+async def test_the_startup_line_says_what_a_restart_does_to_threads(tmp_path):
+    transport, api, handler = make()
+    assert "start blank after a restart" in transport.threads_line(handler)
+    assert "continue across a restart" in transport.threads_line(
+        JournalingEchoHandler(tmp_path / "techne.db")
+    )

@@ -141,3 +141,22 @@ async def test_two_subs_sharing_a_context_id_each_keep_their_row(tmp_path):
 
     firsts = sorted(r["history"][0]["text"] for r in recent(tmp_path / "journal.db"))
     assert firsts == ["alice asks", "bob overwrites"]
+
+
+async def test_a_followed_conversation_is_journaled_as_followed(tmp_path):
+    """The Slack transport marks a thread it follows on the Task (#305); the
+    journal keeps the mark with the conversation so a restart can follow it
+    again. A task without the mark journals as not followed."""
+    from daedalus.memory.journal import load
+    from daedalus.task import FOLLOWED_KEY
+
+    agent = make_agent(llm=ScriptedLLM("hello there"), memory=FakeMemory(tmp_path / "techne.db"))
+    followed = Task.from_text("hi", context_id="slack:C1:10.0")
+    followed.metadata[FOLLOWED_KEY] = True
+    plain = Task.from_text("hi", context_id="slack:C1:20.0")
+
+    await agent.handle_task(followed)
+    await agent.handle_task(plain)
+
+    assert load(tmp_path / "journal.db", "slack:C1:10.0")["followed"] is True
+    assert load(tmp_path / "journal.db", "slack:C1:20.0")["followed"] is False

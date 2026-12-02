@@ -50,7 +50,7 @@ from collections import OrderedDict
 from collections.abc import Iterable
 
 from daedalus.protocols import DenyAll, Handler
-from daedalus.task import ImagePart, Message, ReasonCode, Task, TaskState
+from daedalus.task import FOLLOWED_KEY, ImagePart, Message, ReasonCode, Task, TaskState
 
 _MENTION = re.compile(r"<@[A-Z0-9]+>\s*")
 _MENTION_ID = re.compile(r"<@([A-Z0-9]+)>")
@@ -124,10 +124,10 @@ _WAKE_NOTICES = {
     ),
     WAKE_THREAD: (
         "You are answering in Slack. In a thread you were @-mentioned in at the top, "
-        "every reply reaches you without a mention. A restart forgets those "
-        "threads: after one, a reply in an old thread reaches you only if it "
-        "@-mentions you, and that does not resume following it; a new thread "
-        "started with a mention does. Elsewhere in a channel only a message that "
+        "every reply reaches you without a mention, and your own restarts do not "
+        "change that while the thread is in your journal (about a week); in an "
+        "older thread a reply reaches you only if it @-mentions you, and that does "
+        "not resume following it. Elsewhere in a channel only a message that "
         "@-mentions you reaches you. Direct messages reach you in full."
     ),
     WAKE_CHANNEL: (
@@ -253,6 +253,12 @@ _RESPONSE_URL_PREFIX = "https://hooks.slack.com/"
 _TASK_UPDATE_MAX = 256
 # chat.appendStream takes markdown_text up to 12,000 characters per call.
 _STREAM_PIECE = 12000
+
+
+def _journal_db(handler: object) -> object | None:
+    """The handler's memory db path, which places its journal (journal_path);
+    None for a handler with no memory, which has no journal."""
+    return getattr(getattr(handler, "memory", None), "db_path", None)
 
 
 def _app_name(event: dict) -> str:
@@ -1188,12 +1194,17 @@ class SlackTransport:
         self._inflight: set[asyncio.Task] = set()
         # (channel, thread_ts) -> Task, least recently used first. Bounded like
         # `_seen` (#202): a busy agent kept every thread, images included, until
-        # the pod was OOM-killed. A thread dropped here starts a fresh Task.
+        # the pod was OOM-killed. This map is the process's copy only; the journal
+        # on the memory volume holds every completed turn under the same key, and
+        # a thread missing here (dropped, or a restart: #305) is read back from
+        # it by `_find_thread` before a blank Task is started.
         self._threads: OrderedDict[tuple, Task] = OrderedDict()
         # Threads this agent was asked in AT THE TOP (the root message mentioned
         # it, or was a DM): in `thread` mode every reply in one of these reaches
         # the agent without a mention. A mention buried in a busy thread answers
-        # that one message and adopts nothing. Bounded like `_seen`.
+        # that one message and adopts nothing. Bounded like `_seen`. Read back
+        # with the thread (the journal row's `followed`), so a restart keeps
+        # following what it followed.
         self._owned: OrderedDict[tuple, bool] = OrderedDict()
         # (channel, thread_ts) -> bot-woken turns in a row; a person's message to
         # the agent in that thread drops the entry. Bounded like `_seen`.
@@ -1265,6 +1276,7 @@ class SlackTransport:
             # transport alive beside it.
             print(self.listening_line(), flush=True)
             print(self.way_in_line(), flush=True)
+            print(self.threads_line(handler), flush=True)
             if not self.relay_secret:
                 log.warning(
                     "slack: %s is unset; every POST %s is refused with 503 until it is",
@@ -1303,10 +1315,26 @@ class SlackTransport:
         await socket.connect()
         print(self.listening_line(), flush=True)
         print(self.way_in_line(), flush=True)
+        print(self.threads_line(handler), flush=True)
         try:
             await asyncio.Event().wait()
         finally:
             await socket.disconnect()
+
+    def threads_line(self, handler: Handler) -> str:
+        """What a restart does to the threads this process was in: read back
+        from the journal when the handler has a memory volume, blank otherwise."""
+        if _journal_db(handler) is None:
+            return (
+                "(slack threads start blank after a restart: no memory volume holds "
+                "a journal to read them back from)"
+            )
+        from daedalus.memory.journal import RETENTION_DAYS
+
+        return (
+            f"(slack threads continue across a restart: read back from the journal "
+            f"on their next reply, for {RETENTION_DAYS} days)"
+        )
 
     def way_in_line(self) -> str:
         """The one boot line that says which way in is active (kobo#304)."""
@@ -1658,6 +1686,13 @@ class SlackTransport:
             # It does widen where an approval could be asked for, which is why
             # _wire_approver keeps tier-2 closed on an open transport.
             return
+        if self.wake == WAKE_THREAD and event.get("thread_ts"):
+            # The wake rule below reads `_owned`, which a restart emptied: a
+            # reply in a thread this agent followed would be dropped as nobody's
+            # business. Read the thread back first (once per thread; a thread
+            # the journal does not know is remembered as blank, so a busy
+            # thread nobody asked us in costs one read, not one per reply).
+            await self._find_thread(handler, event.get("channel"), event["thread_ts"])
         if self._not_for_us_in_channel(event):
             # The wake rule for channels (mention / thread / channel): a
             # message event this mode does not admit is not ours to answer.
@@ -1860,20 +1895,15 @@ class SlackTransport:
         if preface:
             text = f"{preface}\n{text}"
 
+        task = await self._find_thread(handler, channel, thread)
         if adopt:
             # The root of a new thread, asked of us: in `thread` mode its
-            # replies reach us from here on. `_owned` lives in memory only, so
-            # a restart forgets every thread. A mention in an old thread is
-            # answered but adopts nothing (it is not a root), so only a new
-            # thread started with a mention is followed again. The thread-mode
-            # prompt notice says so.
-            self._owned[(channel, thread)] = True
-            while len(self._owned) > _SEEN_CAP:
-                self._owned.popitem(last=False)
-        task = self._threads.get((channel, thread))
-        if task is None:
-            task = Task(context_id=f"slack:{channel}:{thread}")
-        self._remember_thread((channel, thread), task)
+            # replies reach us from here on. A mention in an old thread is
+            # answered but adopts nothing (it is not a root). The flag rides on
+            # the Task's metadata so the journal records it with the
+            # conversation and `_find_thread` restores it after a restart.
+            self._follow((channel, thread))
+            task.metadata[FOLLOWED_KEY] = True
         task.metadata[SLACK_WAKE_KEY] = self.wake
         # Snapshotted so a handler exception below can roll the appended
         # turn back out -- otherwise a rejected/failing message (its image
@@ -2056,6 +2086,76 @@ class SlackTransport:
         self._threads.move_to_end(key)
         while len(self._threads) > _THREAD_CAP:
             self._threads.popitem(last=False)
+
+    def _follow(self, key: tuple) -> None:
+        self._owned[key] = True
+        while len(self._owned) > _SEEN_CAP:
+            self._owned.popitem(last=False)
+
+    async def _find_thread(self, handler: Handler, channel: str, thread: str) -> Task:
+        """The Task for a thread: the one in memory, else the one the journal
+        holds for it (every completed turn, text only, with its senders), else
+        a blank one. Whatever is found is remembered, so the journal is read at
+        most once per thread per process (#305).
+
+        The journal is written by the handler at the end of each completed turn
+        (Agent._journal_conversation) under this same context id, on the memory
+        volume; a handler with no memory has no journal and a restart starts
+        every thread blank, as before. A turn that failed was never journaled
+        and is not read back -- the history that comes back is the history that
+        was answered."""
+        key = (channel, thread)
+        task = self._threads.get(key)
+        if task is not None:
+            self._threads.move_to_end(key)
+            return task
+        task = Task(context_id=f"slack:{channel}:{thread}")
+        found = await self._recall_thread(handler, task.context_id)
+        if found is not None:
+            labels: dict[str, str] = {}
+            for entry in found["history"]:
+                if not isinstance(entry, dict) or entry.get("role") not in {"user", "agent"}:
+                    continue
+                message = Message(
+                    role=entry["role"],
+                    text=str(entry.get("text") or ""),
+                    sender=entry.get("sender"),
+                )
+                if message.role == "user" and message.sender:
+                    # The label is not journaled (it is for the model's eyes only,
+                    # the id is the record); it is looked up again, cached per
+                    # person like any live turn's.
+                    if message.sender not in labels:
+                        labels[message.sender] = await self._label(message.sender, channel)
+                    message.sender_label = labels[message.sender]
+                task.history.append(message)
+            if found["followed"]:
+                task.metadata[FOLLOWED_KEY] = True
+                self._follow(key)
+            logger.info(
+                "slack: thread %s/%s read back from the journal (%d turns, %s)",
+                channel, thread, len(task.history),
+                "followed" if found["followed"] else "not followed",
+            )
+        self._remember_thread(key, task)
+        return task
+
+    async def _recall_thread(self, handler: Handler, context_id: str) -> dict | None:
+        """The journal's row for a conversation, off the event loop; None when
+        the handler has no journal or the read fails (a journal problem must not
+        stop an answer, the same contract as the write side)."""
+        db_path = _journal_db(handler)
+        if db_path is None:
+            return None
+        from daedalus.memory import journal
+
+        try:
+            return await asyncio.to_thread(
+                journal.load, journal.journal_path(db_path), context_id
+            )
+        except Exception as exc:  # noqa: BLE001 -- best effort, like the write
+            logger.warning("slack: could not read %s back from the journal (%s)", context_id, exc)
+            return None
 
     def _mention_from_another_app(self, event: dict) -> bool:
         """True for the one bot-written event this transport answers: another

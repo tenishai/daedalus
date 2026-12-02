@@ -129,3 +129,73 @@ def test_a_journal_from_before_the_owner_column_is_upgraded(tmp_path):
     old.close()
     journal.record(path, "ctx-1", [{"role": "user", "text": "x"}], owner="alice")
     assert [r["context_id"] for r in journal.recent(path)] == ["ctx-1"]
+
+
+# ---- #305: a transport reads a conversation back after a restart ----
+
+
+def test_load_returns_the_recorded_conversation_and_whether_it_was_followed(tmp_path):
+    from daedalus.memory import journal
+
+    path = tmp_path / "journal.db"
+    history = [
+        {"role": "user", "text": "hey", "sender": "U1"},
+        {"role": "agent", "text": "hi"},
+    ]
+    journal.record(path, "slack:C1:10.0", history, followed=True, now=NOW)
+    journal.record(path, "slack:C1:20.0", history, now=NOW)
+
+    assert journal.load(path, "slack:C1:10.0") == {
+        "history": history,
+        "followed": True,
+        "created_at": NOW.isoformat(),
+    }
+    assert journal.load(path, "slack:C1:20.0")["followed"] is False
+
+
+def test_load_of_an_unknown_conversation_or_a_missing_journal_is_none(tmp_path):
+    from daedalus.memory import journal
+
+    path = tmp_path / "journal.db"
+    assert journal.load(path, "slack:C1:10.0") is None  # no file at all
+    journal.record(path, "slack:C1:10.0", [{"role": "user", "text": "hey"}], now=NOW)
+    assert journal.load(path, "slack:C1:99.0") is None
+
+
+def test_load_honours_the_owner_like_record_does(tmp_path):
+    from daedalus.memory import journal
+
+    path = tmp_path / "journal.db"
+    journal.record(path, "ctx-1", [{"role": "user", "text": "alice's"}], owner="alice")
+    assert journal.load(path, "ctx-1") is None
+    assert journal.load(path, "ctx-1", owner="bob") is None
+    assert journal.load(path, "ctx-1", owner="alice")["history"][0]["text"] == "alice's"
+
+
+def test_a_journal_from_before_followed_reads_and_writes(tmp_path):
+    """A journal.db written by an older daedalus has no `followed` column; the
+    first open adds it, and its rows read back as not followed."""
+    import sqlite3
+
+    from daedalus.memory import journal
+
+    path = tmp_path / "journal.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE conversations (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "context_id TEXT NOT NULL, history TEXT NOT NULL, created_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO conversations (context_id, history, created_at) VALUES (?, ?, ?)",
+        ("slack:C1:10.0", '[{"role": "user", "text": "old"}]', NOW.isoformat()),
+    )
+    conn.commit()
+    conn.close()
+
+    assert journal.load(path, "slack:C1:10.0") == {
+        "history": [{"role": "user", "text": "old"}],
+        "followed": False,
+        "created_at": NOW.isoformat(),
+    }
+    journal.record(path, "slack:C1:10.0", [{"role": "user", "text": "new"}], followed=True, now=NOW)
+    assert journal.load(path, "slack:C1:10.0")["followed"] is True
