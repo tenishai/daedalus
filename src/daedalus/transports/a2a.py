@@ -1,10 +1,11 @@
 """The a2a transport — a daedalus bundle as a callable A2A peer.
 
 Serves the bundle's agent card at /.well-known/agent-card.json and accepts
-two dispatch surfaces: A2A JSON-RPC (message/send, tasks/get) for spec
+two dispatch surfaces: A2A JSON-RPC (message/send, tasks/get, tasks/cancel) for spec
 callers, and POST /a2a/tasks taking a bare Task envelope — the shape a
 cabal's DispatchRouter sends to federated peers (broker/router.py
-_dispatch_remote). N.B. the switchboard's own inbound /a2a/tasks speaks a
+_dispatch_remote), with POST /a2a/tasks/{id}/cancel to stop one (cabal
+issue 508). N.B. the switchboard's own inbound /a2a/tasks speaks a
 different dialect — a routing envelope {target, task} (what the colleagues
 provider POSTs) — the shared path is convention, not compatibility: this
 surface takes the bare Task only. Non-streaming, bound to loopback by default. Optional
@@ -44,6 +45,17 @@ log = logging.getLogger(__name__)
 
 class ParamsError(ValueError):
     pass
+
+
+class NotRunning(ValueError):
+    """A cancel for a task that isn't running here (cabal issue 508)."""
+
+
+#: How long a cancel waits for the handler to stop before answering.
+CANCEL_WAIT_SECONDS = 3.0
+
+#: Starts a handler's asyncio task; a seam so tests can cancel one unstarted.
+_start_handler = asyncio.ensure_future
 
 
 def task_to_a2a(task: Task) -> dict:
@@ -137,13 +149,21 @@ def mark_failed(task: Task, exc: BaseException) -> None:
     task.reply(text, state=TaskState.FAILED, reason=ReasonCode.ESCALATION)
 
 
-async def run_handler(handler: Handler, task: Task) -> Task:
+async def run_handler(
+    handler: Handler, task: Task, cancel_requested: set[str] | None = None
+) -> Task:
     """handler.handle_task(task), marking `task` (the stored object) FAILED
-    on any exception or cancellation before re-raising it."""
+    on any exception or cancellation before re-raising it. A cancellation the
+    caller asked for (its id in `cancel_requested`, cabal issue 508) marks it
+    CANCELED instead."""
     try:
         return await handler.handle_task(task)
     except BaseException as exc:
-        mark_failed(task, exc)
+        requested = cancel_requested is not None and task.id in cancel_requested
+        if isinstance(exc, asyncio.CancelledError) and requested:
+            task.reply("canceled by the caller", state=TaskState.CANCELED)
+        else:
+            mark_failed(task, exc)
         raise
 
 
@@ -239,6 +259,56 @@ def build_a2a_app(
     # not in its metadata, so nothing a handler returns can change the owner.
     owners: dict[str, str | None] = {}
     lock = asyncio.Lock()
+    # task id -> the asyncio task running its handler, while it runs, so a
+    # cancel can reach it (cabal issue 508); and the ids a caller canceled.
+    running: dict[str, asyncio.Task] = {}
+    cancel_requested: set[str] = set()
+
+    async def run_tracked(task: Task) -> Task:
+        """run_handler as its own asyncio task, listed in `running`. Cancelling
+        the request still cancels the handler, as when it was awaited inline;
+        a cancel the caller asked for returns the task, now CANCELED. Cancelling
+        the handler ends a Claude Code run the way task_timeout does (#201):
+        the SDK stream closes and the exec builtin kills its process group."""
+        job = _start_handler(run_handler(handler, task, cancel_requested))
+        running[task.id] = job
+        try:
+            return await job
+        except asyncio.CancelledError as exc:
+            # A job cancelled before its first step never ran run_handler's
+            # except, so the task would stay SUBMITTED: end it here (PR 301
+            # review). Don't remove this as redundant.
+            if task.state not in _FINISHED:
+                if task.id in cancel_requested:
+                    task.reply("canceled by the caller", state=TaskState.CANCELED)
+                else:
+                    mark_failed(task, exc)
+            if job.cancelled() and task.id in cancel_requested:
+                return task
+            raise
+        finally:
+            if running.get(task.id) is job:
+                del running[task.id]
+            cancel_requested.discard(task.id)
+
+    async def cancel(task_id: object, claims: dict | None) -> Task:
+        """Cancel a running task and wait briefly for its handler to stop.
+        ParamsError for an id this caller can't see; NotRunning for one that
+        isn't running."""
+        async with lock:
+            task = visible(task_id, claims)
+            if task is None:
+                raise ParamsError(f"unknown task id {task_id!r}")
+            job = running.get(task.id)
+            if job is None:
+                raise NotRunning(f"task {task.id!r} is not running; it is {task.state}")
+            cancel_requested.add(task.id)
+            job.cancel()
+        await asyncio.wait({job}, timeout=CANCEL_WAIT_SECONDS)
+        log.info("a2a: task %s canceled by the caller (handler stopped: %s)", task.id, job.done())
+        # A taskId continuation of a task still running replaces its entry in
+        # `running`, so a cancel reaches only the newest handler (PR 301 nit).
+        return task
 
     def store(task: Task) -> None:
         """tasks[task.id] = task, most recent last, then evict (#202). Call under
@@ -264,8 +334,8 @@ def build_a2a_app(
         With no verifier there is no caller identity, so every task is
         visible, as before. With a verifier, only the sub that created the
         task sees it; a token without a sub sees none. Callers answer None
-        exactly as they answer a missing id, so through tasks/get and
-        continuation another caller's task id cannot be told apart from one
+        exactly as they answer a missing id, so through tasks/get,
+        continuation and cancel another caller's task id cannot be told apart from one
         that does not exist. POST /a2a/tasks still answers 409 for any stored
         id, whoever owns it. Call under lock.
         """
@@ -342,7 +412,7 @@ def build_a2a_app(
                 stamp_verified_sub(task, claims)
                 tasks[task.id] = task
                 owners[task.id] = caller_sub(claims)
-        task = await run_handler(handler, task)
+        task = await run_tracked(task)
         async with lock:
             store(task)
         return task_to_a2a(task)
@@ -355,7 +425,13 @@ def build_a2a_app(
             raise ParamsError(f"unknown task id {task_id!r}")
         return task_to_a2a(task)
 
-    methods = {"message/send": message_send, "tasks/get": tasks_get}
+    async def tasks_cancel(params: dict, claims: dict | None) -> dict:
+        try:
+            return task_to_a2a(await cancel(params.get("id"), claims))
+        except NotRunning as exc:
+            raise ParamsError(str(exc)) from exc
+
+    methods = {"message/send": message_send, "tasks/get": tasks_get, "tasks/cancel": tasks_cancel}
 
     @app.post("/a2a/tasks")
     async def peer_dispatch(request: Request):
@@ -388,11 +464,28 @@ def build_a2a_app(
             tasks[task.id] = task
             owners[task.id] = caller_sub(claims)
         try:
-            task = await run_handler(handler, task)
+            task = await run_tracked(task)
         except Exception as exc:  # handler bug: readable body, not a bare 500
             return JSONResponse({"error": f"agent error: {exc}"}, status_code=500)
         async with lock:
             store(task)
+        return task_to_a2a(task)
+
+    @app.post("/a2a/tasks/{task_id}/cancel")
+    async def peer_cancel(task_id: str, request: Request):
+        """Cancel a task sent to POST /a2a/tasks (cabal issue 508): cabal calls
+        this when its own CancelTask aborts the dispatch. 404 for an id this
+        caller can't see, 409 for one that isn't running; otherwise the task,
+        CANCELED once its handler has stopped."""
+        denied, claims = await authorize(request)
+        if denied is not None:
+            return denied
+        try:
+            task = await cancel(task_id, claims)
+        except ParamsError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        except NotRunning as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
         return task_to_a2a(task)
 
     @app.post("/slack/events")
