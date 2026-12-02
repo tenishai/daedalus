@@ -91,7 +91,7 @@ async def test_only_the_tasks_owner_can_cancel_it(client, handler):
     await asyncio.wait_for(dispatch, 5)
 
 
-async def test_a_task_that_is_not_running_cannot_be_canceled(client):
+async def test_an_unknown_task_cannot_be_canceled(client):
     assert (await client.post("/a2a/tasks/nope/cancel", headers=as_("alice"))).status_code == 404
 
 
@@ -112,3 +112,17 @@ async def test_tasks_cancel_over_json_rpc(client, handler):
         again["error"]["code"] == -32602
         and "is not running; it is canceled" in again["error"]["message"]
     )
+
+
+async def test_a_finished_task_cannot_be_canceled(client, handler):
+    dispatch = asyncio.create_task(
+        client.post("/a2a/tasks", json=_envelope("t-4"), headers=as_("alice"))
+    )
+    await asyncio.wait_for(handler.started.wait(), 5)
+    await client.post("/a2a/tasks/t-4/cancel", headers=as_("alice"))
+    await asyncio.wait_for(dispatch, 5)
+
+    again = await client.post("/a2a/tasks/t-4/cancel", headers=as_("alice"))
+
+    assert again.status_code == 409
+    assert "is not running; it is canceled" in again.json()["error"]

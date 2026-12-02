@@ -321,8 +321,8 @@ def build_a2a_app(
         With no verifier there is no caller identity, so every task is
         visible, as before. With a verifier, only the sub that created the
         task sees it; a token without a sub sees none. Callers answer None
-        exactly as they answer a missing id, so through tasks/get and
-        continuation another caller's task id cannot be told apart from one
+        exactly as they answer a missing id, so through tasks/get,
+        continuation and cancel another caller's task id cannot be told apart from one
         that does not exist. POST /a2a/tasks still answers 409 for any stored
         id, whoever owns it. Call under lock.
         """

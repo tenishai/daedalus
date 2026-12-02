@@ -8,6 +8,13 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ### Added
 
+- **A running a2a task can be canceled** (tenishai/cabal issue 508). `POST
+  /a2a/tasks/{id}/cancel` and JSON-RPC `tasks/cancel` stop the task's handler, owner-checked
+  like `tasks/get`, and wait up to 3 s for it to stop. The stored task ends CANCELED, not
+  FAILED 704 as other cancellations still do (issue #201), and the dispatch request answers
+  200 with it. A Claude Code run stops the way `task_timeout` stops it. cabal's CancelTask
+  calls this route for a task it sent here.
+
 - **A message from the room's chat says who sent it.** A task may carry
   `metadata.room_sender.email`, the signed-in person a room relayed the message for. The
   model reads it as the same line a Slack message gets, `(From <email>, in the room's
