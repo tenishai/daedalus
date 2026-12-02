@@ -6,6 +6,10 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.11.1] — 2026-12-02
+
 ### Fixed
 
 - **A Slack thread survives the agent's restart.** The transport kept its thread map in
