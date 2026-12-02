@@ -6,6 +6,10 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.11.0] — 2026-12-02
+
 ### Changed
 
 - **Time is the one bound on a task; a count of steps is not.** A task that needed an
