@@ -110,7 +110,7 @@ def test_handler_exception_is_jsonrpc_error_not_http_500():
 
 def test_unknown_method_is_32601():
     client = TestClient(build_a2a_app(EchoHandler()))
-    body = rpc(client, "tasks/cancel", {})
+    body = rpc(client, "tasks/resubscribe", {})
     assert body["error"]["code"] == -32601
 
 
