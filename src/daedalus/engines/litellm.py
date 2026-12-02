@@ -9,6 +9,8 @@ gates and provider.
 
 from __future__ import annotations
 
+import asyncio
+import itertools
 import json
 import re
 
@@ -112,6 +114,32 @@ _REPEAT_NOTE = (
 )
 
 
+# Returned in place of running the call that reaches tools.max_repeats: the model is
+# steered off a call that is not working before the loop gives up on the task.
+_REPEAT_REFUSAL = (
+    "[Not run: you have made this exact call {count} times in a row. It is not getting "
+    "you anywhere. Try a different tool or different arguments, or answer with what you "
+    "already have.]"
+)
+
+# A call's result when the task's time ran out before or while it ran.
+_CUT_OFF = "[Not finished: the task ran out of time before this call returned.]"
+
+
+def _landing(spec) -> float:
+    """Seconds kept back from the task's deadline for the wrap-up call: one model
+    call's timeout, and never more than a fifth of the task's time."""
+    return min(spec.model.request_timeout, spec.task_timeout / 5)
+
+
+def _duration(seconds: float) -> str:
+    """A time limit as a person says it: "15 minutes", "90 seconds"."""
+    if seconds >= 60 and seconds % 60 == 0:
+        minutes = int(seconds // 60)
+        return f"{minutes} minute{'' if minutes == 1 else 's'}"
+    return f"{seconds:g} seconds"
+
+
 def _arguments_key(arguments: dict) -> str:
     """Canonical form of a call's arguments, so key order doesn't hide a repeat."""
     return json.dumps(arguments, sort_keys=True, default=str)
@@ -176,7 +204,20 @@ class LiteLLMEngine:
         max_repeats = spec.tools.max_repeats
         last_key, streak, repeated = None, 0, ""
         exhausted = "steps"
-        for _ in range(spec.tools.max_steps):
+        # Time is the bound every task has (task_timeout). With a wrap-up to give,
+        # the loop lands before the Agent's deadline: past `land_at` it takes no new
+        # step, and a model or tool call still running then is cut there, so the last
+        # call has time to answer from what was found. With on_exhausted "stop" there
+        # is nothing to land for, and the Agent's deadline ends the run as before.
+        clock = asyncio.get_running_loop()
+        land_at = None
+        if turn.deadline is not None and spec.tools.on_exhausted == "wrap_up":
+            land_at = turn.deadline - _landing(spec)
+        max_steps = spec.tools.max_steps
+        for _ in range(max_steps) if max_steps is not None else itertools.count():
+            if land_at is not None and clock.time() >= land_at:
+                exhausted = "time"
+                break
             await turn.checkpoints.save(
                 task.id,
                 {
@@ -197,7 +238,14 @@ class LiteLLMEngine:
                     state=TaskState.FAILED,
                     reason=ReasonCode.BUDGET_EXHAUSTED,
                 )
-            response = await self.llm.complete(messages, tools=llm_tools)
+            try:
+                async with asyncio.timeout_at(land_at) as landing:
+                    response = await self.llm.complete(messages, tools=llm_tools)
+            except TimeoutError:
+                if not landing.expired():
+                    raise  # the model call's own timeout, not ours to relabel
+                exhausted = "time"
+                break
             # One event per model call, budget or not (#268): the run record and
             # log-summed token totals both read it.
             emit("usage", model=getattr(self.llm, "model", None), **response.usage_fields())
@@ -242,13 +290,15 @@ class LiteLLMEngine:
             # The same call with the same arguments, over and over, is a model stuck
             # in a loop (#100): each repeat costs a step and returns what it already
             # has. Count consecutive identical calls, across steps and within one.
+            # The call that reaches max_repeats is refused below with a note to
+            # change course; the loop ends only when the model makes it yet again.
             streaks = []
             for call in tool_calls:
                 key = (resolve(call.name) or call.name, _arguments_key(call.arguments))
                 streak = streak + 1 if key == last_key else 1
                 last_key = key
                 streaks.append(streak)
-                if max_repeats and streak >= max_repeats and not repeated:
+                if max_repeats and streak > max_repeats and not repeated:
                     repeated = key[0]
             if repeated:
                 emit("repeat_limit", name=repeated, count=max_repeats)
@@ -263,15 +313,26 @@ class LiteLLMEngine:
                 if name is not None and call.name not in by_munged:
                     emit("bare_tool_name", given=call.name, resolved=name)
                 emit("tool_call", name=canonical, arguments=call.arguments)
-                result = (
-                    await turn.call_tool(name, call.arguments)
-                    if name is not None
-                    else f"error: unknown or disallowed tool {call.name!r}"
-                )
+                if name is None:
+                    result = f"error: unknown or disallowed tool {call.name!r}"
+                elif max_repeats and n == max_repeats:
+                    emit("repeat_refused", name=canonical, count=n)
+                    result = _REPEAT_REFUSAL.format(count=n)
+                elif exhausted == "time":
+                    result = _CUT_OFF  # an earlier call in this step ran out the clock
+                else:
+                    try:
+                        async with asyncio.timeout_at(land_at) as landing:
+                            result = await turn.call_tool(name, call.arguments)
+                    except TimeoutError:
+                        if not landing.expired():
+                            raise
+                        exhausted = "time"
+                        result = _CUT_OFF
                 # How the call ended, from the code path (#268). Read before the
                 # repeat note: a str `+` drops it.
                 outcome = getattr(result, "outcome", None) if name is not None else "error"
-                if max_repeats and n > 1:
+                if max_repeats and 1 < n < max_repeats:
                     result += _REPEAT_NOTE
                 emit("tool_result", name=canonical, content=result,
                      **({"outcome": outcome} if outcome else {}))
@@ -279,21 +340,29 @@ class LiteLLMEngine:
                 messages.append(
                     {"role": "tool", "tool_call_id": call.id, "content": result}
                 )
+            if exhausted == "time":
+                break
 
         emit("loop_limit", reason=exhausted)
         detail = (
             f" The last thing I tried: {last_attempt}." if last_attempt else ""
         )
-        if exhausted == "repeats":
-            why = (
-                f"new things to try (I made the same {repeated} call "
-                f"{max_repeats} times in a row)"
+        if exhausted == "time":
+            limit = _duration(spec.task_timeout)
+            why = f"time ({limit})"
+            reason = ReasonCode.ESCALATION  # 704, as the Agent's own deadline reports
+            stopped = (
+                "I had to stop before finishing -- this task ran past the "
+                f"{limit} I have for one request.{detail} A narrower ask may fit; "
+                "my operator can raise the limit (task_timeout)."
             )
+        elif exhausted == "repeats":
+            why = f"new things to try (I kept making the same {repeated} call)"
             reason = ReasonCode.POLICY_VIOLATION
             stopped = (
-                "I had to stop before finishing -- I made the same "
-                f"{repeated} call {max_repeats} times in a row.{detail} A narrower "
-                "ask may fit; my operator can raise the limit."
+                "I had to stop before finishing -- I kept making the same "
+                f"{repeated} call and it was not getting me anywhere.{detail} A "
+                "narrower ask may fit."
             )
         elif exhausted == "context":
             why = f"room in my context ({context_limit} tokens)"

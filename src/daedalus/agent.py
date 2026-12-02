@@ -448,7 +448,7 @@ class Agent:
         tools = self.bundle.spec.tools
         for field in ("context_tokens", "max_repeats"):
             value = getattr(entry, field)
-            if value is not None and getattr(tools, field) is None:
+            if value is not None and field not in tools.model_fields_set:
                 setattr(tools, field, value)
         if entry.engine == "claude-code" and not cc.model:
             cc.model = entry.id
@@ -1292,10 +1292,11 @@ class Agent:
         ends it like any other failed task instead of leaving it WORKING.
         """
         seconds = self.bundle.spec.task_timeout
-        deadline = asyncio.timeout(seconds)
+        ends = asyncio.get_running_loop().time() + seconds
+        deadline = asyncio.timeout_at(ends)
         try:
             async with deadline:
-                return await self._run_engine(task, messages)
+                return await self._run_engine(task, messages, ends)
         except TimeoutError:
             if not deadline.expired():
                 raise  # some other timeout escaped the run: not ours to relabel
@@ -1308,7 +1309,7 @@ class Agent:
             reason=ReasonCode.ESCALATION,
         )
 
-    async def _run_engine(self, task: Task, messages: list[dict]) -> Task:
+    async def _run_engine(self, task: Task, messages: list[dict], ends: float) -> Task:
         # The task's workspace (#247), resolved before any tool is listed: a bundle with
         # tools.workspace fails a task that doesn't name a valid folder, rather than
         # letting its tools fall back to anywhere.
@@ -1325,12 +1326,12 @@ class Agent:
             self._emit("workspace", path=str(task_workspace))
         token = workspace.current_workspace.set(task_workspace)
         try:
-            return await self._run_engine_turn(task, messages, task_workspace)
+            return await self._run_engine_turn(task, messages, task_workspace, ends)
         finally:
             workspace.current_workspace.reset(token)
 
     async def _run_engine_turn(
-        self, task: Task, messages: list[dict], task_workspace: Path | None
+        self, task: Task, messages: list[dict], task_workspace: Path | None, ends: float
     ) -> Task:
         try:
             allowed = await self._allowed_tools()
@@ -1423,6 +1424,7 @@ class Agent:
                 approve=self._approve_native,
                 withheld=self._withheld_native,
                 memory=self.memory,
+                deadline=ends,
             )
         )
 

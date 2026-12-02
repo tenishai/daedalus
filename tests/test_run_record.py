@@ -86,7 +86,8 @@ async def test_the_record_names_the_limit_a_run_hit(tmp_path):
     llm = ScriptedLLM(*[read_turn(str(i), input_tokens=1, output_tokens=1) for i in range(5)])
     agent = make_agent(
         tmp_path, hooks={"a_footer.py": FOOTER_HOOK}, llm=llm,
-        tools=FakeTools([READ_SPEC], {"files.read": "x"}), tools_extra="  max_steps: 2\n",
+        tools=FakeTools([READ_SPEC], {"files.read": "x"}),
+        tools_extra="  max_steps: 2\n  on_exhausted: stop\n",
     )
     task = await agent.handle_task(Task.from_text("loop"))
     assert task.reason_code is ReasonCode.POLICY_VIOLATION

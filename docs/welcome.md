@@ -182,8 +182,12 @@ be started with its tool-call parser enabled; see vLLM's tool-calling docs for t
 
 ### Timeouts and limits
 
-- **`task_timeout`** (default 600 s): one task's whole engine run, model and tool calls
-  together. Past it the run is cancelled and the task fails with 704.
+- **`task_timeout`** (default 900 s): one task's whole engine run, model and tool calls
+  together, and the one bound every task has. The litellm engine lands before it: it
+  stops taking steps one model call's timeout early (never more than a fifth of the
+  task's time), cuts a call still running then, and makes one last tool-free call to
+  answer from what it found. Past the deadline the run is cancelled and the task fails
+  with 704.
 - **`model.request_timeout`** (default 120 s): one model call, litellm engine only.
   litellm's own default is 6000 s.
 - **`model.max_tokens`** (default 8192): the visible reply's ceiling, sent to the provider
@@ -206,9 +210,12 @@ be started with its tool-call parser enabled; see vLLM's tool-calling docs for t
   on a fast tier that answers tool-shaped one-liners; reach for a bigger budget when a
   reasoning model's replies arrive cut. Write a bare `off` or quote it; both are read as
   the word.
-- **`tools.max_steps`** (default 10), **`tools.context_tokens`**, **`tools.max_repeats`**:
-  when the loop counts as exhausted. **`tools.on_exhausted`**: `stop` replies with the
-  limit message, `wrap_up` makes one last tool-free call for a partial answer.
+- **`tools.max_steps`** (unset: no count of steps), **`tools.context_tokens`**,
+  **`tools.max_repeats`** (default 5): when the loop counts as exhausted before its time
+  is up. A model that makes the same call with the same arguments `max_repeats` times in
+  a row has that call refused with a note to change course; one more ends the loop.
+  **`tools.on_exhausted`**: `wrap_up` (the default) makes one last tool-free call for a
+  partial answer, `stop` replies with the limit message.
 - **`model.budget.per_task_tokens`**: a token budget per task (litellm engine only).
 
 Both timeouts must be positive; a bundle can raise them, not turn them off.

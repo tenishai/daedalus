@@ -425,23 +425,28 @@ class ToolsSpec(_WarnExtra):
             "arguments, and a call whose bound value is missing fails."
         ),
     )
-    max_steps: int = 10
-    # When the loop runs out of steps or context (#98): "stop" replies with the
-    # step/context message; "wrap_up" makes one last call, with no tools offered,
-    # for the best partial answer from what was found. The task stays FAILED with
-    # the same reason code either way, so callers keying on state see no change.
-    on_exhausted: Literal["stop", "wrap_up"] = "stop"
+    # Model-and-tool rounds one task may take. None (the default) counts none: the
+    # task's time (task_timeout) is the bound, so a task that needs forty reads gets
+    # them. A number is for a bundle that wants a count as well.
+    max_steps: int | None = Field(default=None, ge=1)
+    # When the loop runs out of time, steps or context, or keeps repeating one call
+    # (#98): "wrap_up" (the default) makes one last call, with no tools offered, for
+    # the best answer from what was found, and says what it did not get to; "stop"
+    # replies with the plain stop message. The task stays FAILED with the same
+    # reason code either way, so callers keying on state see no change.
+    on_exhausted: Literal["stop", "wrap_up"] = "wrap_up"
     # Count the loop as exhausted once a model call's prompt reaches this many input
     # tokens, e.g. below a small local server's memory ceiling. None = no limit.
     # A task stopped here fails with 702 like an exhausted budget, but re-funding
     # and resume() would replay the same over-limit call: it needs a larger
     # context_tokens (or a narrower ask), not more budget.
     context_tokens: int | None = Field(default=None, gt=0)
-    # Count the loop as exhausted when the model makes the same tool call, with the
-    # same arguments, this many times in a row (#100); each repeat before that gets
-    # a note on its result. The stop is handled like running out of steps, so
+    # The same tool call, with the same arguments, this many times in a row is a
+    # model stuck on a call that is not working (#100). Each repeat before that gets
+    # a note on its result; the call that reaches the count is not run, and the
+    # model is told to change course; one more and the loop counts as exhausted, so
     # on_exhausted applies. None = no limit.
-    max_repeats: int | None = Field(default=None, ge=2)
+    max_repeats: int | None = Field(default=5, ge=2)
     # Run tool calls the model wrote as text inside <tool_call> or <tools> tags,
     # for models served without native tool calling (Qwen on vLLM). None = on only
     # when model.api_base is set (a self-hosted endpoint). Text salvage skips the
@@ -582,11 +587,13 @@ class AgentSpec(_WarnExtra):
     # someone with Claude Code and someone without.
     engine: EngineSpec = Field(default_factory=EngineSpec)
     # Seconds a task's engine run may take, model calls and tool calls together
-    # (#201). Past it the run is cancelled, tool calls included, and the task fails
-    # with reason 704. Default 600 s: ten tool steps of ordinary model and tool
-    # latency fit, and a stalled one still ends in minutes, not hours.
+    # (#201), and the one bound every task has. The litellm engine lands before it:
+    # with tools.on_exhausted wrap_up it stops taking steps one model call's timeout
+    # early and answers from what it found. Past it the run is cancelled, tool calls
+    # included, and the task fails with reason 704. Default 900 s: a request that
+    # needs more than fifteen minutes wants a narrower ask or a better-scoped agent.
     task_timeout: float = Field(
-        default=600.0,
+        default=900.0,
         gt=0,
         description="Seconds a task's engine run may take; past it the task fails 704.",
     )

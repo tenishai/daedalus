@@ -23,7 +23,7 @@ memory:
   personal: none
   team: none
 
-task_timeout: 300         # seconds per task, model and tool calls together (#201; default 600)
+task_timeout: 300         # seconds per task, model and tool calls together (#201; default 900)
 
 approvals:
   ceiling:

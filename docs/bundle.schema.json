@@ -886,15 +886,19 @@
         "max_steps": {
           "anyOf": [
             {
+              "minimum": 1,
               "type": "integer"
+            },
+            {
+              "type": "null"
             },
             {
               "type": "string",
               "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
             }
           ],
-          "title": "Max Steps",
-          "default": 10
+          "default": null,
+          "title": "Max Steps"
         },
         "on_exhausted": {
           "anyOf": [
@@ -911,7 +915,7 @@
             }
           ],
           "title": "On Exhausted",
-          "default": "stop"
+          "default": "wrap_up"
         },
         "context_tokens": {
           "anyOf": [
@@ -944,7 +948,7 @@
               "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
             }
           ],
-          "default": null,
+          "default": 5,
           "title": "Max Repeats"
         },
         "salvage_text_calls": {
@@ -1074,7 +1078,7 @@
       ],
       "title": "Task Timeout",
       "description": "Seconds a task's engine run may take; past it the task fails 704.",
-      "default": 600.0
+      "default": 900.0
     }
   },
   "required": [
