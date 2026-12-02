@@ -27,9 +27,10 @@
 # enforces the mode and tells the model which mode it is in; it cannot see the
 # app's subscriptions, so on a mention-only app a `thread` or `channel` notice
 # promises messages that never arrive. In `thread` mode the followed threads
-# are held in memory, so a restart forgets them: an old thread then needs a
-# mention on every message, and only a new thread started with a mention is
-# followed again.
+# are held in memory and written to the agent's journal with each turn, so a
+# restart reads one back on its next reply and keeps following it (for the
+# journal's retention, about a week; an agent with no memory volume has no
+# journal, and there a restart forgets every thread).
 # Replies stream: a working message shows each tool call as a progress line
 # and becomes the answer in place (chat.startStream, slack-sdk >= 3.40); an
 # app whose workspace refuses streams falls back to the hourglass placeholder.

@@ -64,7 +64,14 @@ from daedalus.protocols import (
     Transport,
 )
 from daedalus.run_record import RunRecorder, current_recorder
-from daedalus.task import RECALL_KEY, VERIFIED_SUB_KEY, ReasonCode, Task, TaskState
+from daedalus.task import (
+    FOLLOWED_KEY,
+    RECALL_KEY,
+    VERIFIED_SUB_KEY,
+    ReasonCode,
+    Task,
+    TaskState,
+)
 from daedalus.tiers import (
     TIER_NAMES,
     TIERS_ENV,
@@ -969,6 +976,7 @@ class Agent:
                 task.context_id or task.id,
                 entries,
                 owner=task.metadata.get(VERIFIED_SUB_KEY),
+                followed=bool(task.metadata.get(FOLLOWED_KEY)),
             )
         except Exception as exc:
             return str(exc)

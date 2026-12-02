@@ -6,7 +6,20 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
-Nothing yet.
+### Fixed
+
+- **A Slack thread survives the agent's restart.** The transport kept its thread map in
+  process memory only, so after a redeploy, a liveness kill or an OOM the next reply in a
+  running thread started a blank conversation and the agent said the earlier message never
+  reached it (tenishai/daedalus#305, seen when a runtime bump replaced a pod between a
+  question and its "try again"). Every completed turn was already written to the journal
+  on the memory volume under the same key; nothing read it back. Now a thread missing from
+  memory is read back from the journal on its next reply, text and senders, labelled again
+  (`journal.load`; once per thread per process). A thread the agent was following in
+  `thread` mode is followed again: the journal row carries `followed` (a new column, added
+  in place), set from the Task's `daedalus_followed` metadata. An agent with no memory
+  volume has no journal and behaves as before. The `thread` wake notice and the manifest
+  comment say the new truth; the startup lines say which of the two the agent has.
 
 ## [0.11.0] — 2026-12-02
 
