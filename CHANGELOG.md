@@ -6,6 +6,40 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+### Changed
+
+- **Time is the one bound on a task; a count of steps is not.** A task that needed an
+  eleventh tool step used to end with "this task needed more than the 10 tool steps I'm
+  allowed in one go". Four defaults change so that a bundle that sets none of them gets a
+  loop that keeps working until it is done or its time is up:
+  - `tools.max_steps` has no default. Unset means no count of steps; a bundle that wants
+    one still sets it.
+  - `task_timeout` defaults to 900 s (was 600).
+  - `tools.on_exhausted` defaults to `wrap_up` (was `stop`), and the litellm engine lands
+    before the deadline. It stops taking steps one model call's timeout before
+    `task_timeout` (never more than a fifth of the task's time), cuts a model or tool
+    call still running at that point, tells the model the call did not finish, and makes
+    one last tool-free call for the best answer from what was found. The task is FAILED
+    with 704, as a run past the deadline always was, and its text is the partial answer.
+    With `on_exhausted: stop` the deadline cancels the run as before.
+  - `tools.max_repeats` defaults to 5 (was off), and reaching it no longer ends the loop
+    at once. The call that makes it N identical calls in a row is not run; its result
+    tells the model the call is not working and to try something else or answer. If the
+    model makes the same call again the loop ends and `on_exhausted` applies. `null`
+    turns the guard off.
+
+### Upgrading
+
+- **A bundle that relied on the old defaults sets them.** For a hard stop after N steps
+  set `tools.max_steps`; for the plain stop message set `tools.on_exhausted: stop`; for a
+  tool that is meant to be called with the same arguments many times in a row set
+  `tools.max_repeats: null` or a higher number. A caller that waits on a task should allow
+  it 900 s.
+- **`EngineTurn` has a `deadline` field** (the event loop's time at which the run is
+  cancelled, or None). An engine may read it; one that does not is unaffected.
+- **Trace events:** `loop_limit` may carry `reason: "time"`, and `repeat_refused` (name,
+  count) is new.
+
 ### Added
 
 - **A running a2a task can be canceled** (tenishai/cabal issue 508). `POST

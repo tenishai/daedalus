@@ -25,6 +25,11 @@ def tool_turn(*calls: ToolCall) -> LLMResponse:
     return LLMResponse(text="", tool_calls=list(calls))
 
 
+# A bundle that asks for a step count and no repeat guard: neither is the default
+# (time is), so the tests of the step count say so.
+TEN_STEPS = "  max_steps: 10\n  max_repeats: null\n"
+
+
 def make_agent(
     tmp_path, *, allow, gates="", llm=None, tools=None, approver=None, tools_extra="",
     model_extra="",
@@ -296,13 +301,31 @@ async def test_runaway_tool_loop_hits_max_steps_and_fails_with_reason(tmp_path):
     ]
     llm = ScriptedLLM(*forever)
     tools = FakeTools([READ_SPEC], {"files.read": "the same thing again"})
-    agent = make_agent(tmp_path, allow=["files.read"], llm=llm, tools=tools)
+    agent = make_agent(
+        tmp_path, allow=["files.read"], llm=llm, tools=tools,
+        tools_extra=TEN_STEPS + "  on_exhausted: stop\n",
+    )
     task = await agent.handle_task(Task.from_text("loop"))
     assert task.state is TaskState.FAILED
     assert task.reason_code is ReasonCode.POLICY_VIOLATION
-    assert len(llm.calls) == 10  # ToolsSpec.max_steps default
+    assert len(llm.calls) == 10  # tools.max_steps
     # finding #9: the failure says what was last tried, not just that it stopped
     assert "The last thing I tried: files.read -> the same thing again" in task.agent_text()
+
+
+async def test_a_long_task_is_not_stopped_by_a_step_count(tmp_path):
+    # Time is the bound (task_timeout): by default there is no count of steps.
+    steps = [
+        tool_turn(ToolCall(id=str(i), name="files__read", arguments={"path": f"/{i}"}))
+        for i in range(40)
+    ]
+    llm = ScriptedLLM(*steps, "read all forty")
+    tools = FakeTools([READ_SPEC])
+    agent = make_agent(tmp_path, allow=["files.read"], llm=llm, tools=tools)
+    task = await agent.handle_task(Task.from_text("read them all"))
+    assert task.state is TaskState.COMPLETED
+    assert task.agent_text() == "read all forty"
+    assert len(tools.calls) == 40
 
 
 async def test_event_stream_traces_the_whole_tool_turn(tmp_path):
@@ -591,7 +614,7 @@ async def test_wrap_up_answers_from_what_was_found_when_steps_run_out(tmp_path):
     tools = FakeTools([READ_SPEC], {"files.read": "a fact"})
     agent = make_agent(
         tmp_path, allow=["files.read"], llm=llm, tools=tools,
-        tools_extra="  on_exhausted: wrap_up\n",
+        tools_extra=TEN_STEPS,
     )
     task = await agent.handle_task(Task.from_text("loop"))
     assert task.state is TaskState.FAILED
@@ -610,7 +633,7 @@ async def test_an_empty_wrap_up_falls_back_to_the_stop_message(tmp_path, last):
     llm = ScriptedLLM(*_loop_forever(), last)
     agent = make_agent(
         tmp_path, allow=["files.read"], llm=llm, tools=FakeTools([READ_SPEC]),
-        tools_extra="  on_exhausted: wrap_up\n",
+        tools_extra=TEN_STEPS,
     )
     task = await agent.handle_task(Task.from_text("loop"))
     assert task.agent_text().startswith("I had to stop before finishing -- this task needed more")
@@ -620,7 +643,7 @@ async def test_a_failed_wrap_up_falls_back_to_the_stop_message(tmp_path):
     llm = FailingLastLLM(*_loop_forever())
     agent = make_agent(
         tmp_path, allow=["files.read"], llm=llm, tools=FakeTools([READ_SPEC]),
-        tools_extra="  on_exhausted: wrap_up\n",
+        tools_extra=TEN_STEPS,
     )
     task = await agent.handle_task(Task.from_text("loop"))
     assert task.reason_code is ReasonCode.POLICY_VIOLATION
@@ -638,7 +661,7 @@ async def test_context_limit_stops_before_running_the_tools(tmp_path):
     tools = FakeTools([READ_SPEC])
     agent = make_agent(
         tmp_path, allow=["files.read"], llm=llm, tools=tools,
-        tools_extra="  context_tokens: 4000\n",
+        tools_extra="  context_tokens: 4000\n  on_exhausted: stop\n",
     )
     task = await agent.handle_task(Task.from_text("big"))
     assert task.state is TaskState.FAILED
@@ -704,7 +727,7 @@ async def test_a_truncated_wrap_up_says_so(tmp_path):
     llm = ScriptedLLM(*_loop_forever(), cut)
     agent = make_agent(
         tmp_path, allow=["files.read"], llm=llm, tools=FakeTools([READ_SPEC]),
-        tools_extra="  on_exhausted: wrap_up\n",
+        tools_extra=TEN_STEPS,
     )
     task = await agent.handle_task(Task.from_text("loop"))
     text = task.agent_text()
@@ -713,32 +736,55 @@ async def test_a_truncated_wrap_up_says_so(tmp_path):
 
 
 # tools.max_repeats (#100): the same call with the same arguments, N times in a row,
-# ends the loop like running out of steps. Measured on a 9B reviewing techne PR 1029:
-# 29 identical files.read calls in a row used up the step budget.
+# is a model stuck in a loop. Measured on a 9B reviewing techne PR 1029: 29 identical
+# files.read calls in a row. The Nth is not run and the model is told to change
+# course; making it once more ends the loop. On by default (5).
 
 
 def _read(i, **arguments):
     return tool_turn(ToolCall(id=str(i), name="files__read", arguments=arguments))
 
 
-async def test_repeated_call_stops_the_loop_at_max_repeats(tmp_path):
+async def test_the_call_that_reaches_max_repeats_is_refused_and_one_more_ends_the_loop(
+    tmp_path,
+):
     llm = ScriptedLLM(*[_read(i, path="/x") for i in range(10)])
     tools = FakeTools([READ_SPEC], {"files.read": "a fact"})
     events: list[dict] = []
     agent = make_agent(
         tmp_path, allow=["files.read"], llm=llm, tools=tools,
-        tools_extra="  max_repeats: 3\n",
+        tools_extra="  max_repeats: 3\n  on_exhausted: stop\n",
     )
     agent.on_event = events.append
     task = await agent.handle_task(Task.from_text("loop"))
     assert task.state is TaskState.FAILED
     assert task.reason_code is ReasonCode.POLICY_VIOLATION
-    assert len(llm.calls) == 3
+    assert len(llm.calls) == 4
     assert len(tools.calls) == 2  # the third identical call is never run
+    results = [m["content"] for m in llm.calls[-1] if m["role"] == "tool"]
+    assert results[2].startswith("[Not run: you have made this exact call 3 times in a row.")
     assert task.agent_text().startswith(
-        "I had to stop before finishing -- I made the same files.read call 3 times in a row."
+        "I had to stop before finishing -- I kept making the same files.read call"
     )
+    assert {"type": "repeat_refused", "name": "files.read", "count": 3} in events
     assert {"type": "repeat_limit", "name": "files.read", "count": 3} in events
+
+
+async def test_a_refused_repeat_leaves_the_model_room_to_change_course(tmp_path):
+    llm = ScriptedLLM(
+        *[_read(i, path="/x") for i in range(3)], _read(3, path="/y"), "found it in /y"
+    )
+    tools = FakeTools([READ_SPEC], {"files.read": "a fact"})
+    agent = make_agent(
+        tmp_path, allow=["files.read"], llm=llm, tools=tools,
+        tools_extra="  max_repeats: 3\n",
+    )
+    task = await agent.handle_task(Task.from_text("read"))
+    assert task.state is TaskState.COMPLETED
+    assert task.agent_text() == "found it in /y"
+    assert [payload for _, payload in tools.calls] == [
+        {"path": "/x"}, {"path": "/x"}, {"path": "/y"}
+    ]
 
 
 async def test_a_repeat_gets_a_note_and_the_first_call_does_not(tmp_path):
@@ -760,7 +806,7 @@ async def test_different_arguments_never_count_as_a_repeat(tmp_path):
     tools = FakeTools([READ_SPEC])
     agent = make_agent(
         tmp_path, allow=["files.read"], llm=llm, tools=tools,
-        tools_extra="  max_repeats: 2\n",
+        tools_extra="  max_steps: 10\n  max_repeats: 2\n  on_exhausted: stop\n",
     )
     task = await agent.handle_task(Task.from_text("loop"))
     assert len(llm.calls) == 10  # ran out of steps, not repeats
@@ -770,27 +816,28 @@ async def test_different_arguments_never_count_as_a_repeat(tmp_path):
 
 async def test_argument_order_does_not_hide_a_repeat(tmp_path):
     llm = ScriptedLLM(
-        _read(1, path="/x", limit=10), _read(2, limit=10, path="/x"), "unreached"
+        _read(1, path="/x", limit=10), _read(2, limit=10, path="/x"),
+        _read(3, path="/x", limit=10), "unreached",
     )
-    agent = make_agent(
-        tmp_path, allow=["files.read"], llm=llm, tools=FakeTools([READ_SPEC]),
-        tools_extra="  max_repeats: 2\n",
-    )
-    task = await agent.handle_task(Task.from_text("loop"))
-    assert len(llm.calls) == 2
-    assert "same files.read call 2 times in a row" in task.agent_text()
-
-
-async def test_identical_calls_within_one_step_count(tmp_path):
-    twice = LLMResponse(text="", tool_calls=[
-        ToolCall(id="1", name="files__read", arguments={"path": "/x"}),
-        ToolCall(id="2", name="files__read", arguments={"path": "/x"}),
-    ])
-    llm = ScriptedLLM(twice, "unreached")
     tools = FakeTools([READ_SPEC])
     agent = make_agent(
         tmp_path, allow=["files.read"], llm=llm, tools=tools,
-        tools_extra="  max_repeats: 2\n",
+        tools_extra="  max_repeats: 2\n  on_exhausted: stop\n",
+    )
+    task = await agent.handle_task(Task.from_text("loop"))
+    assert len(llm.calls) == 3 and len(tools.calls) == 1
+    assert "kept making the same files.read call" in task.agent_text()
+
+
+async def test_identical_calls_within_one_step_count(tmp_path):
+    thrice = LLMResponse(text="", tool_calls=[
+        ToolCall(id=str(i), name="files__read", arguments={"path": "/x"}) for i in range(3)
+    ])
+    llm = ScriptedLLM(thrice, "unreached")
+    tools = FakeTools([READ_SPEC])
+    agent = make_agent(
+        tmp_path, allow=["files.read"], llm=llm, tools=tools,
+        tools_extra="  max_repeats: 2\n  on_exhausted: stop\n",
     )
     task = await agent.handle_task(Task.from_text("loop"))
     assert len(llm.calls) == 1 and tools.calls == []
@@ -798,23 +845,36 @@ async def test_identical_calls_within_one_step_count(tmp_path):
 
 
 async def test_repeat_limit_with_wrap_up(tmp_path):
-    llm = ScriptedLLM(*[_read(i, path="/x") for i in range(3)], "What I found.")
+    llm = ScriptedLLM(*[_read(i, path="/x") for i in range(4)], "What I found.")
     agent = make_agent(
         tmp_path, allow=["files.read"], llm=llm, tools=FakeTools([READ_SPEC]),
-        tools_extra="  max_repeats: 3\n  on_exhausted: wrap_up\n",
+        tools_extra="  max_repeats: 3\n",
     )
     task = await agent.handle_task(Task.from_text("loop"))
     assert llm.tools_seen[-1] is None
     assert task.agent_text() == (
         "What I found.\n\n[partial answer: I ran out of new things to try "
-        "(I made the same files.read call 3 times in a row) before finishing]"
+        "(I kept making the same files.read call) before finishing]"
     )
 
 
-async def test_repeats_are_not_limited_or_noted_by_default(tmp_path):
+async def test_a_stuck_model_is_caught_by_default(tmp_path):
+    # No limit in the bundle at all: the fifth identical call is refused, the sixth
+    # ends the loop, and the last call answers from what was found.
+    llm = ScriptedLLM(*[_read(i, path="/x") for i in range(6)], "It keeps saying the same.")
+    tools = FakeTools([READ_SPEC])
+    agent = make_agent(tmp_path, allow=["files.read"], llm=llm, tools=tools)
+    task = await agent.handle_task(Task.from_text("loop"))
+    assert len(tools.calls) == 4 and len(llm.calls) == 7
+    assert task.reason_code is ReasonCode.POLICY_VIOLATION
+    assert task.agent_text().startswith("It keeps saying the same.\n\n[partial answer:")
+
+
+async def test_max_repeats_null_turns_the_repeat_guard_off(tmp_path):
     llm = ScriptedLLM(*[_read(i, path="/x") for i in range(10)])
     agent = make_agent(
         tmp_path, allow=["files.read"], llm=llm, tools=FakeTools([READ_SPEC]),
+        tools_extra=TEN_STEPS + "  on_exhausted: stop\n",
     )
     await agent.handle_task(Task.from_text("loop"))
     assert len(llm.calls) == 10

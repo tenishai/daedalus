@@ -44,6 +44,9 @@ class EngineTurn:
     # This task's workspace (#247), when the bundle sets tools.workspace. An engine that
     # runs in a directory of its own (Claude Code) runs there instead of its bundle cwd.
     workspace: Path | None = None
+    # When the Agent cancels this run (task_timeout), on the running loop's clock
+    # (`loop.time()`). An engine with its own loop lands before it. None = not told.
+    deadline: float | None = None
 
 
 class Engine(Protocol):

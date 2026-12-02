@@ -132,14 +132,20 @@ class HangingTool:
         return "never"
 
 
+SLOW_CALL = LLMResponse(
+    text="", tool_calls=[ToolCall(id="1", name="slow__wait", arguments={})]
+)
+
+
 async def test_the_deadline_cancels_a_running_tool_call(tmp_path):
+    # on_exhausted "stop": nothing to land for, so the deadline itself ends the run.
     tool = HangingTool()
-    llm = ScriptedLLM(
-        LLMResponse(text="", tool_calls=[ToolCall(id="1", name="slow__wait", arguments={})]),
-        "finished after the tool",
-    )
+    llm = ScriptedLLM(SLOW_CALL, "finished after the tool")
     agent = Agent(
-        bundle(tmp_path, 'task_timeout: 0.2\ntools:\n  allow: ["slow.*"]\n'),
+        bundle(
+            tmp_path,
+            'task_timeout: 0.2\ntools:\n  on_exhausted: stop\n  allow: ["slow.*"]\n',
+        ),
         llm=llm,
         tools=tool,
     )
@@ -150,6 +156,70 @@ async def test_the_deadline_cancels_a_running_tool_call(tmp_path):
     assert task.state is TaskState.FAILED
     assert task.metadata[REASON_KEY] == ReasonCode.ESCALATION
     assert len(llm.calls) == 1, "the run went on after the deadline"
+
+
+# ---- landing before the deadline (on_exhausted: wrap_up, the default) --------
+
+
+async def test_a_tool_call_still_running_near_the_deadline_is_cut_and_the_task_answers(
+    tmp_path,
+):
+    tool = HangingTool()
+    llm = ScriptedLLM(SLOW_CALL, "The lookup did not come back; here is what I know.")
+    events = []
+    agent = Agent(
+        bundle(tmp_path, 'task_timeout: 0.5\ntools:\n  allow: ["slow.*"]\n'),
+        llm=llm,
+        tools=tool,
+        on_event=events.append,
+    )
+    started = time.monotonic()
+    task = await asyncio.wait_for(agent.handle_task(Task.from_text("hi")), 5)
+
+    assert time.monotonic() - started < 0.5, "the answer came after the deadline"
+    assert tool.cancelled, "the tool call was not cut"
+    assert len(llm.calls) == 2 and llm.tools_seen[-1] is None
+    # the model is told the call did not finish, then asked for its best answer
+    assert llm.calls[-1][-2] == {
+        "role": "tool",
+        "tool_call_id": "1",
+        "content": "[Not finished: the task ran out of time before this call returned.]",
+    }
+    assert task.state is TaskState.FAILED
+    assert task.metadata[REASON_KEY] == ReasonCode.ESCALATION
+    assert task.agent_text() == (
+        "The lookup did not come back; here is what I know.\n\n"
+        "[partial answer: I ran out of time (0.5 seconds) before finishing]"
+    )
+    assert {"type": "loop_limit", "reason": "time"} in events
+    assert all(e["type"] != "task_timeout" for e in events)
+
+
+class SlowThenAnswersLLM(ScriptedLLM):
+    """Hangs on every call that offers tools; answers the tool-free last call."""
+
+    async def complete(self, messages, tools=None):
+        if tools is not None:
+            self.calls.append(messages)
+            self.tools_seen.append(tools)
+            await asyncio.Event().wait()
+        return await super().complete(messages, tools=tools)
+
+
+async def test_a_model_call_still_running_near_the_deadline_is_cut_and_the_task_answers(
+    tmp_path,
+):
+    llm = SlowThenAnswersLLM("I did not get far.")
+    agent = Agent(
+        bundle(tmp_path, 'task_timeout: 0.5\ntools:\n  allow: ["slow.*"]\n'),
+        llm=llm,
+        tools=HangingTool(),
+    )
+    task = await asyncio.wait_for(agent.handle_task(Task.from_text("hi")), 5)
+
+    assert len(llm.calls) == 2
+    assert task.metadata[REASON_KEY] == ReasonCode.ESCALATION
+    assert task.agent_text().startswith("I did not get far.\n\n[partial answer: I ran out of time")
 
 
 class RaisingTimeoutLLM:

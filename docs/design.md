@@ -63,8 +63,10 @@ prudence/
 name: prudence
 card: agent-card.json
 persona: persona.md
-task_timeout: 600                      # seconds per task, tool calls included;
-                                        # past it the task fails with reason 704
+task_timeout: 900                      # seconds per task, tool calls included: the
+                                        # one bound every task has (default 900). The
+                                        # loop lands before it and answers from what
+                                        # it found; past it the task fails, reason 704
 
 model:
   id: anthropic/claude-sonnet-4-5      # any LiteLLM route string, or a tier word
@@ -113,14 +115,19 @@ tools:
       timeout: 300                      # agent's own env isn't passed (not a boundary: same user)
   github:
     branch_prefix: daedalus             # open_pr branches: <prefix>/<agent>/<slug>
-  max_steps: 10
+  # max_steps: 60                       # optional: a count of model-and-tool rounds
+                                        # on top of the task's time; unset = no count
   # salvage_text_calls: true            # run tool calls a model writes as text inside
                                         # <tool_call>/<tools> tags; unset = on only
                                         # when model.api_base is set
-  on_exhausted: stop                    # stop | wrap_up: one last tool-free call for
-                                        # a partial answer when steps or context run out
+  on_exhausted: wrap_up                 # wrap_up (default) | stop: one last tool-free
+                                        # call for a partial answer when the time, a
+                                        # step count or the context runs out
   context_tokens: 45000                 # optional: exhausted once a prompt reaches this
-  max_repeats: 3                        # optional: exhausted after the same call N times
+  max_repeats: 5                        # the same call N times in a row: the Nth is
+                                        # not run and the model is told to change
+                                        # course, one more ends the loop (default 5;
+                                        # null = off)
   allow:                                # namespaced allowlist (ceiling)
     - github.pr_view
     - files.read
@@ -374,7 +381,8 @@ What a bundle author needs to know about `claude-code`:
   never reach our gates. Leaving a built-in out of `builtin_tools` is the only way to be
   sure it can't run.
 - **Not honoured:** checkpoints and resume, `tools.on_exhausted`, `tools.context_tokens`
-  and `tools.max_repeats`. `tools.max_steps` becomes Claude Code's turn limit.
+  and `tools.max_repeats`. `tools.max_steps`, when set, becomes Claude Code's turn limit.
+  `task_timeout` ends the run with no partial answer.
 - **`model.budget.per_task_tokens` is refused at load**, because a token budget can't
   stop a loop Claude Code runs itself.
 
