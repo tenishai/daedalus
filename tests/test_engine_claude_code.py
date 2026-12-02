@@ -265,6 +265,20 @@ async def test_running_out_of_turns_is_a_policy_stop(tmp_path):
     assert "10 turns" in task.agent_text()
 
 
+async def test_a_spend_limit_refusal_is_answered_in_plain_words(tmp_path):
+    refused = _result(
+        "error_during_execution", is_error=True,
+        result='API Error: 429 {"error":{"message":"Budget has been exceeded! Current cost: '
+               '5.01, Max budget: 5.0","type":"budget_exceeded"}}',
+    )
+    task = await ClaudeCodeEngine(ClaudeCodeSpec(), query=_fake_query(refused)).run(
+        _turn(tmp_path))
+    assert task.state is TaskState.FAILED
+    assert task.reason_code is ReasonCode.BUDGET_EXHAUSTED
+    assert "spend limit" in task.agent_text()
+    assert "Budget has been exceeded" not in task.agent_text()
+
+
 async def test_an_error_result_or_no_result_fails_as_escalation(tmp_path):
     error = await ClaudeCodeEngine(
         ClaudeCodeSpec(), query=_fake_query(_result("error_during_execution", is_error=True,

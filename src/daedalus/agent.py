@@ -32,6 +32,7 @@ from daedalus.guardrails import (
     render_rules,
     write_live,
 )
+from daedalus.llm import SPEND_LIMIT_REPLY, SpendLimitReached
 from daedalus.memory.learnings import LEARNINGS_MARKER
 from daedalus.memory.teach import (
     DEFAULT_OPERATOR_SUBS,
@@ -1300,6 +1301,12 @@ class Agent:
         except TimeoutError:
             if not deadline.expired():
                 raise  # some other timeout escaped the run: not ours to relabel
+        except SpendLimitReached as exc:
+            # The gateway's refusal is not an answer anyone should read raw.
+            self._emit("spend_limit_reached", error=str(exc)[:200])
+            return task.reply(
+                SPEND_LIMIT_REPLY, state=TaskState.FAILED, reason=ReasonCode.BUDGET_EXHAUSTED
+            )
         self._emit("task_timeout", seconds=seconds)
         return task.reply(
             f"I had to stop: this task ran past its {seconds:g}-second time limit "

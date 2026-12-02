@@ -26,6 +26,29 @@ class LLMError(RuntimeError):
     pass
 
 
+class SpendLimitReached(LLMError):
+    """The model gateway refused the call because the key's spend limit is used up.
+
+    Not a fault to retry or to show raw: the agent says so in plain words and the
+    task ends 702 (Agent._loop)."""
+
+
+# What a LiteLLM proxy says when a key, team or user is over its budget. The status
+# code differs by version (400, 429), so the words are what is matched.
+_SPEND_REFUSALS = ("budget has been exceeded", "exceededbudget", "budget_exceeded")
+
+# Read by people on every surface; machines key on the state and reason.
+SPEND_LIMIT_REPLY = (
+    "I can't answer right now: I've reached the spend limit set for my model calls. "
+    "An admin can raise it; otherwise I can answer again once the limit resets."
+)
+
+
+def is_spend_refusal(text: str) -> bool:
+    lowered = text.lower()
+    return any(words in lowered for words in _SPEND_REFUSALS)
+
+
 # --- thinking, apart from the visible reply (tenishai/daedalus#240) -----------------
 #
 # Every provider-specific fact about thinking lives in this one table. A row names the
@@ -225,6 +248,8 @@ class LiteLLMClient:
         try:
             response = await litellm.acompletion(**kwargs)
         except Exception as exc:
+            if is_spend_refusal(str(exc)):
+                raise SpendLimitReached(f"{self.model}: {exc}") from exc
             raise LLMError(f"{self.model}: {exc}") from exc
 
         message = response.choices[0].message

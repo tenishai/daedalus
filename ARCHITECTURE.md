@@ -1,8 +1,8 @@
 ---
 card: repo-card:daedalus
-updated: 2026-12-01
+updated: 2026-12-02
 anchor: pyproject.toml sha=b7907847677513b98a40f12d9ac7fdf89498a44a
-anchor: src/daedalus/agent.py sha=9d5de54c20f1b8c0898337c8252c5051fb17e8be
+anchor: src/daedalus/agent.py sha=7c0ccd538b544f278d72dbf3fcf7323b8ec6fa25
 ---
 # daedalus — repo card
 
@@ -36,6 +36,7 @@ GOTCHAS:
 - `bundle/tools/` = enforcement hooks; `tools:` in agent.yaml = LLM tool providers. Same word, unrelated.
 - Engine choice is the OPERATOR's (--engine / DAEDALUS_ENGINE), never the bundle's; the bundle only carries engine.claude_code settings. Agent.__init__ checks the engine-specific ones at load: per_task_tokens is refused under claude-code, and a claude_code.cwd that isn't a directory fails the load (#242).
 - Every engine run has a deadline (#201): Agent._loop wraps it in asyncio.timeout_at(now + spec.task_timeout, default 900 s) and a run past it fails 704; the deadline is the one bound every task has (no step count by default), and the litellm engine reads it from EngineTurn.deadline to land before it with a partial answer (docs/arch/engines.md); the litellm engine also passes model.request_timeout (default 120 s) to litellm, whose own default is 6000 s. The cancellation reaches a running tool call only because nothing on the call path catches BaseException: keep Agent._call_tool's `except Exception`, and don't add `except BaseException` to a tool provider. A tool that runs in a thread (asyncio.to_thread, e.g. cloudtrail) is abandoned, not stopped.
+- A model gateway's spend-limit refusal is a task outcome, not a crash: Agent._loop catches llm.SpendLimitReached and replies in plain words, FAILED 702 (docs/arch/engines.md).
 - `approvals.ceiling.write` and `.hosts` are parsed but read nowhere; don't describe them as controls. Only `ceiling.exec` is read, at load, where it gates the exec builtin (docs/design.md §3 says the same).
 - No code sets TaskState.INPUT_REQUIRED and nothing emits reason 700; escalation ends a task FAILED with 704 (design.md §3 says so since #203).
 - Tools are built once per process, except builtin groups whose roots use `{workspace}` (#247): those resolve per task from metadata `daedalus_workspace` through a contextvar set in Agent._run_engine. Don't read `current_workspace` outside a task turn; it is None there.

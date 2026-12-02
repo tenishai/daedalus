@@ -58,6 +58,16 @@ Issue and pull request numbers all refer to this repository, written in full.
   agent included, the key is dropped. The line is not journaled and the law hooks and
   recall still get the person's own words.
 
+### Fixed
+
+- **An agent over its spend limit says so in plain words.** When the model gateway refuses
+  a call because the key's budget is used up, the task ended with the gateway's raw error
+  (`agent error: <model>: ... Budget has been exceeded! ...`). It now ends FAILED with 702
+  and the text "I can't answer right now: I've reached the spend limit set for my model
+  calls. An admin can raise it; otherwise I can answer again once the limit resets." Both
+  engines; a `spend_limit_reached` event carries the gateway's own words. The refusal is
+  recognized by its wording (a LiteLLM proxy's), since the status code differs by version.
+
 ## [0.10.0] — 2026-11-28
 
 ### Added

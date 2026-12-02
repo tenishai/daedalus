@@ -285,3 +285,28 @@ async def test_anthropic_usage_through_real_litellm_is_a_breakdown_not_an_additi
     assert result.output_tokens == 7
     assert result.cache_read_input_tokens == 1000
     assert result.cache_creation_input_tokens == 200
+
+
+async def test_the_gateways_spend_refusal_is_its_own_error(monkeypatch):
+    """A LiteLLM proxy refuses a key over its budget in these words; the status code
+    differs by version, so the words are the contract."""
+    import litellm
+
+    from daedalus.llm import LLMError, SpendLimitReached
+
+    said = {"error": "Budget has been exceeded! Current cost: 5.01, Max budget: 5.0"}
+
+    async def refuse(**kwargs):
+        raise RuntimeError(said["error"])
+
+    monkeypatch.setattr(litellm, "acompletion", refuse)
+    caller = LiteLLMClient("openai/m", api_base="http://gateway")
+    with pytest.raises(SpendLimitReached):
+        await caller.complete([{"role": "user", "content": "hi"}])
+    said["error"] = "ExceededBudget: Key over 1mo budget. Spend=5.01, Budget=5.0"
+    with pytest.raises(SpendLimitReached):
+        await caller.complete([{"role": "user", "content": "hi"}])
+    said["error"] = "rate limit: too many requests"
+    with pytest.raises(LLMError) as other:
+        await caller.complete([{"role": "user", "content": "hi"}])
+    assert not isinstance(other.value, SpendLimitReached)
