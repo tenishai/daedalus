@@ -651,6 +651,21 @@ async def test_a_failed_wrap_up_falls_back_to_the_stop_message(tmp_path):
     assert task.agent_text().startswith("I had to stop before finishing -- this task needed more")
 
 
+async def test_a_spend_limit_refusal_is_answered_in_plain_words(tmp_path):
+    from daedalus.llm import SpendLimitReached
+
+    class OverItsLimit(ScriptedLLM):
+        async def complete(self, messages, tools=None):
+            raise SpendLimitReached("m: Budget has been exceeded! Current cost: 5.01")
+
+    agent = make_agent(tmp_path, allow=[], llm=OverItsLimit())
+    task = await agent.handle_task(Task.from_text("hello"))
+    assert task.state is TaskState.FAILED
+    assert task.reason_code is ReasonCode.BUDGET_EXHAUSTED
+    assert "spend limit" in task.agent_text()
+    assert "Budget has been exceeded" not in task.agent_text()
+
+
 async def test_context_limit_stops_before_running_the_tools(tmp_path):
     big = LLMResponse(
         text="",

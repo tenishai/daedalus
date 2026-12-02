@@ -1,9 +1,9 @@
 ---
 card: arch-card:daedalus-engines
-updated: 2026-12-01
+updated: 2026-12-02
 anchor: src/daedalus/engines/base.py sha=f3963f75895e3f047f1bda1736c1365818e4d982
 anchor: src/daedalus/engines/litellm.py sha=e4e6af86df73c313510a4d47f5492c862646bbf0
-anchor: src/daedalus/engines/claude_code.py sha=735489adb4c543954116e0dafdcba66f1dfea6f9
+anchor: src/daedalus/engines/claude_code.py sha=c583e6813f6602b2fdffbffcaea5906418e4ea77
 anchor: src/daedalus/engines/bridge.py sha=5d3731ab2998480a424b25c534d5e0794b874884
 anchor: src/daedalus/engines/scripted.py sha=b7726a7718ce00b31a1402e8903d72c970addbc8
 ---
@@ -21,6 +21,7 @@ INVARIANTS:
 - The engine never reaches back into the Agent; only EngineTurn fields. Why: a second engine must not depend on Agent internals.
 - Model-safe names: `_munge` = "." → "__" (litellm.py). Engines map munged → canonical before call_tool; trace events speak canonical names. ClaudeCodeEngine refuses two tools that munge to one name (ValueError → FAILED 704).
 - claude-code + model.budget.per_task_tokens → BundleError at load (agent.py): Claude Code runs the whole loop, a token budget can't stop it. Declare the gap, never degrade silently.
+- A gateway's spend-limit refusal (llm.is_spend_refusal: a LiteLLM proxy's wording, the status code differs by version) ends the task FAILED 702 with llm.SPEND_LIMIT_REPLY, never the raw error. litellm engine: LiteLLMClient.complete raises SpendLimitReached (an LLMError, so wrap_up still catches it) and Agent._loop answers; claude-code: the error result's text is matched in run(). Both emit `spend_limit_reached`.
 - ClaudeCodeEngine passes setting_sources=["user"] (no workspace .claude/settings.json hooks or .mcp.json, so a checkout's own settings cannot add hooks or servers), strict_mcp_config=True, explicit permission_mode, allowed_tools = only ours, env DAEDALUS_ENGINE_CHILD=1 (hook recursion guard). approve=None → `--permission-prompts none`.
 - Claude Code self-approves some built-in calls (read-only tools/commands, permission-mode auto-approvals, user-settings allow rules); those never hit our gates. Only leaving a built-in out of builtin_tools guarantees it can't run.
 - Replies read by humans; machines key on state + reason code (task.py), never reply text.

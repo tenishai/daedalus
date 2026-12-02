@@ -43,6 +43,7 @@ from typing import Any
 from daedalus.bundle import ClaudeCodeSpec
 from daedalus.engines.base import EngineTurn
 from daedalus.engines.litellm import _munge
+from daedalus.llm import SPEND_LIMIT_REPLY, is_spend_refusal
 from daedalus.task import ReasonCode, Task, TaskState
 
 SERVER = "daedalus"
@@ -273,6 +274,11 @@ class ClaudeCodeEngine:
                     "ask may fit; my operator can raise the limit.",
                     state=TaskState.FAILED,
                     reason=ReasonCode.POLICY_VIOLATION,
+                )
+            if is_spend_refusal(text):
+                turn.emit("spend_limit_reached", error=text[:200])
+                return task.reply(
+                    SPEND_LIMIT_REPLY, state=TaskState.FAILED, reason=ReasonCode.BUDGET_EXHAUSTED
                 )
             return task.reply(text or f"The Claude Code engine reported {result.subtype}.",
                               state=TaskState.FAILED, reason=ReasonCode.ESCALATION)
