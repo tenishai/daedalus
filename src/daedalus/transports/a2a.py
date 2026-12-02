@@ -54,6 +54,9 @@ class NotRunning(ValueError):
 #: How long a cancel waits for the handler to stop before answering.
 CANCEL_WAIT_SECONDS = 3.0
 
+#: Starts a handler's asyncio task; a seam so tests can cancel one unstarted.
+_start_handler = asyncio.ensure_future
+
 
 def task_to_a2a(task: Task) -> dict:
     status: dict = {"state": task.state.value}
@@ -267,11 +270,19 @@ def build_a2a_app(
         a cancel the caller asked for returns the task, now CANCELED. Cancelling
         the handler ends a Claude Code run the way task_timeout does (#201):
         the SDK stream closes and the exec builtin kills its process group."""
-        job = asyncio.ensure_future(run_handler(handler, task, cancel_requested))
+        job = _start_handler(run_handler(handler, task, cancel_requested))
         running[task.id] = job
         try:
             return await job
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as exc:
+            # A job cancelled before its first step never ran run_handler's
+            # except, so the task would stay SUBMITTED: end it here (PR 301
+            # review). Don't remove this as redundant.
+            if task.state not in _FINISHED:
+                if task.id in cancel_requested:
+                    task.reply("canceled by the caller", state=TaskState.CANCELED)
+                else:
+                    mark_failed(task, exc)
             if job.cancelled() and task.id in cancel_requested:
                 return task
             raise
@@ -295,6 +306,8 @@ def build_a2a_app(
             job.cancel()
         await asyncio.wait({job}, timeout=CANCEL_WAIT_SECONDS)
         log.info("a2a: task %s canceled by the caller (handler stopped: %s)", task.id, job.done())
+        # A taskId continuation of a task still running replaces its entry in
+        # `running`, so a cancel reaches only the newest handler (PR 301 nit).
         return task
 
     def store(task: Task) -> None:

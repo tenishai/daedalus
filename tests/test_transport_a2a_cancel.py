@@ -126,3 +126,29 @@ async def test_a_finished_task_cannot_be_canceled(client, handler):
 
     assert again.status_code == 409
     assert "is not running; it is canceled" in again.json()["error"]
+
+
+async def test_a_handler_cancelled_before_it_starts_still_ends_its_task(
+    client, handler, monkeypatch
+):
+    # PR 301 review: a cancel or disconnect in the loop turn before the job's
+    # first step skipped run_handler's except and left the task SUBMITTED.
+    from daedalus.transports import a2a
+
+    def start_cancelled(coro):
+        job = asyncio.ensure_future(coro)
+        job.cancel()
+        return job
+
+    monkeypatch.setattr(a2a, "_start_handler", start_cancelled)
+    with pytest.raises(asyncio.CancelledError):  # the request itself ends cancelled
+        await client.post("/a2a/tasks", json=_envelope("t-5"), headers=as_("alice"))
+    monkeypatch.undo()
+    got = await client.post(
+        "/",
+        json={"jsonrpc": "2.0", "id": 1, "method": "tasks/get", "params": {"id": "t-5"}},
+        headers=as_("alice"),
+    )
+    status = got.json()["result"]["status"]
+    assert status["state"] == "failed"
+    assert not handler.started.is_set()
