@@ -97,8 +97,15 @@ def test_release_publishes_to_pypi_last_by_trusted_publishing_from_a_tag():
     jobs = _release_jobs()
     oidc = [name for name, job in jobs.items() if job.get("permissions", {}).get("id-token")]
     assert oidc == ["pypi"], f"only the pypi job may mint an OIDC token, not {oidc}"
-    pypi = jobs["pypi"]
-    assert "release" in pypi["needs"], "PyPI goes after the image and the GitHub release"
+    build, pypi = jobs["pypi-build"], jobs["pypi"]
+    assert "release" in build["needs"], "PyPI goes after the image and the GitHub release"
+    assert build["permissions"] == {"contents": "read"}, "the build runs unpinned code: no token"
+    assert sorted(pypi["needs"]) == ["checks", "pypi-build"]
+    assert pypi["permissions"] == {"id-token": "write"}, "the token, and nothing beside it"
+    assert pypi.get("if") == "github.ref_type == 'tag'", "a dry run never asks for the token"
+    # The publishing job runs no script, so no build dependency fetched from PyPI runs
+    # where the OIDC token can be minted (pypa/gh-action-pypi-publish's README).
+    assert [s for s in pypi["steps"] if "run" in s] == []
     assert pypi["environment"]["name"] == "pypi", "the trusted publisher names this environment"
     action = "pypa/gh-action-pypi-publish@"
     publish = [s for s in pypi["steps"] if s.get("uses", "").startswith(action)]

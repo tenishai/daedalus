@@ -12,13 +12,13 @@
 #      with an SBOM and build provenance attached
 #   5. the GitHub release: created from CHANGELOG.md if it does not exist yet, with the
 #      SBOM and its checksum as files and the image digest in the text
-#   6. the package, tenish-daedalus, built at the tag and published to PyPI (the `pypi`
-#      job). It goes last, so a PyPI failure leaves the image and the release in place;
+#   6. the package, tenish-daedalus, built at the tag with no upload token (the
+#      `pypi-build` job) and published to PyPI (the `pypi` job). It goes last, so a PyPI failure leaves the image and the release in place;
 #      re-run the workflow from the tag once it is fixed.
 #
-# PyPI takes the upload by Trusted Publishing: the `pypi` job alone has `id-token: write`
-# and runs in the `pypi` environment, and PyPI trusts that workflow and environment for
-# tenish-daedalus. No PyPI token is stored here. The trusted publisher is set on pypi.org
+# PyPI takes the upload by Trusted Publishing: the `pypi` job alone has `id-token: write`,
+# runs in the `pypi` environment and only downloads `pypi-build`'s files and publishes
+# them. No PyPI token is stored here. The upload needs a trusted publisher on pypi.org
 # (owner tenishai, repository daedalus, workflow release.yml, environment pypi).
 #
 # The image is ghcr.io/tenishai/daedalus-runtime, not ghcr.io/tenishai/daedalus: it is the
@@ -329,23 +329,26 @@ jobs:
           gh release view "$TAG" --json body --jq .body > body.md
           grep -qF "$DIGEST" body.md || { printf '\n\n%s\n' "$line" >> body.md; gh release edit "$TAG" --notes-file body.md; }
 
-  # PyPI runs the build itself rather than taking files from the release job, so the job
-  # with `id-token: write` runs nothing else that job ran. SOURCE_DATE_EPOCH is the commit
-  # time, so a re-run of a tag builds the same wheel (the sdist keeps file mtimes, so its
-  # hash can differ); skip-existing lets that re-run pass.
-  pypi:
-    name: PyPI
+  # The package goes to PyPI last, in two jobs, as pypa's publish action asks. `pypi-build`
+  # builds and checks the sdist and wheel with only `contents: read`: `uv build` and
+  # `twine` fetch unpinned packages from PyPI, and none of that code may run where an upload
+  # token can be minted. `pypi` holds `id-token: write`, runs in the `pypi` environment, and
+  # only downloads those files and publishes them, on a tag only. The upload needs a trusted
+  # publisher on pypi.org for tenish-daedalus naming this repository, this workflow file and the
+  # `pypi` environment. No PyPI token is stored here. SOURCE_DATE_EPOCH is the commit time,
+  # so a re-run with the same build backend builds the same wheel, and skip-existing lets
+  # that re-run pass. A dry run from a branch builds and checks only.
+  pypi-build:
+    name: PyPI build
     needs: [checks, release]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    environment:
-      name: pypi
-      url: https://pypi.org/p/tenish-daedalus
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e  # v10.3.2
 
@@ -361,6 +364,30 @@ jobs:
           [ "$(ls dist | wc -l)" -eq 2 ] || { echo "::error::dist holds more than the sdist and wheel"; exit 1; }
           uvx twine check --strict dist/*
           (cd dist && sha256sum -- *) | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: python-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  pypi:
+    name: PyPI
+    needs: [checks, pypi-build]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/p/tenish-daedalus
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: python-dist
+          path: dist/
 
       - name: Publish to PyPI (a tag only)
         if: github.ref_type == 'tag'
