@@ -12,6 +12,14 @@
 #      with an SBOM and build provenance attached
 #   5. the GitHub release: created from CHANGELOG.md if it does not exist yet, with the
 #      SBOM and its checksum as files and the image digest in the text
+#   6. the package, tenish-daedalus, built at the tag and published to PyPI (the `pypi`
+#      job). It goes last, so a PyPI failure leaves the image and the release in place;
+#      re-run the workflow from the tag once it is fixed.
+#
+# PyPI takes the upload by Trusted Publishing: the `pypi` job alone has `id-token: write`
+# and runs in the `pypi` environment, and PyPI trusts that workflow and environment for
+# tenish-daedalus. No PyPI token is stored here. The trusted publisher is set on pypi.org
+# (owner tenishai, repository daedalus, workflow release.yml, environment pypi).
 #
 # The image is ghcr.io/tenishai/daedalus-runtime, not ghcr.io/tenishai/daedalus: it is the
 # base an agent image layers on (docker/Dockerfile's header), and every room config that
@@ -33,8 +41,9 @@
 # The `arm64` job builds from the checkout every time, a re-run of a published tag included
 # (it never pushes): if the world has moved since the tag, the run says so.
 #
-# A dry run, from a branch, does steps 1 and 3, makes the SBOM and checksums, and runs the
-# existence check against the version's tag, and publishes nothing:
+# A dry run, from a branch, does steps 1 and 3, makes the SBOM and checksums, runs the
+# existence check against the version's tag, builds and checks the package, and
+# publishes nothing:
 #   gh workflow run release.yml --ref main
 name: release
 on:
@@ -319,3 +328,41 @@ jobs:
           gh release upload "$TAG" ../dist/* --clobber
           gh release view "$TAG" --json body --jq .body > body.md
           grep -qF "$DIGEST" body.md || { printf '\n\n%s\n' "$line" >> body.md; gh release edit "$TAG" --notes-file body.md; }
+
+  # PyPI runs the build itself rather than taking files from the release job, so the job
+  # with `id-token: write` runs nothing else that job ran. SOURCE_DATE_EPOCH is the commit
+  # time, so a re-run of a tag builds the same files; skip-existing lets that re-run pass.
+  pypi:
+    name: PyPI
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/p/tenish-daedalus
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e  # v10.3.2
+
+      - name: Build the sdist and wheel, and check them
+        run: |
+          set -euo pipefail
+          version="$(sed -nE 's/^__version__ = "([^"]+)"/\1/p' src/daedalus/__init__.py | head -1)"
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" uv build --out-dir dist
+          ls dist
+          for f in "tenish_daedalus-$version-py3-none-any.whl" "tenish_daedalus-$version.tar.gz"; do
+            [ -f "dist/$f" ] || { echo "::error::expected dist/$f for version $version"; exit 1; }
+          done
+          [ "$(ls dist | wc -l)" -eq 2 ] || { echo "::error::dist holds more than the sdist and wheel"; exit 1; }
+          uvx twine check --strict dist/*
+          (cd dist && sha256sum -- *) | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish to PyPI (a tag only)
+        if: github.ref_type == 'tag'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          skip-existing: true

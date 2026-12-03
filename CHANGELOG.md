@@ -6,7 +6,12 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **A release tag publishes the package to PyPI.** `release.yml` has a `pypi` job that builds
+  the sdist and wheel at the tag, checks them, and uploads them by Trusted Publishing, after
+  the image and the GitHub release. Before this, PyPI got a version only when someone uploaded
+  it by hand, and 0.11.0 and 0.11.1 were missing until 2026-12-03 (issue #308).
 
 ## [0.11.1] — 2026-12-02
 
