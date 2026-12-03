@@ -331,7 +331,8 @@ jobs:
 
   # PyPI runs the build itself rather than taking files from the release job, so the job
   # with `id-token: write` runs nothing else that job ran. SOURCE_DATE_EPOCH is the commit
-  # time, so a re-run of a tag builds the same files; skip-existing lets that re-run pass.
+  # time, so a re-run of a tag builds the same wheel (the sdist keeps file mtimes, so its
+  # hash can differ); skip-existing lets that re-run pass.
   pypi:
     name: PyPI
     needs: [checks, release]
