@@ -334,7 +334,7 @@ jobs:
   # time, so a re-run of a tag builds the same files; skip-existing lets that re-run pass.
   pypi:
     name: PyPI
-    needs: release
+    needs: [checks, release]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:
