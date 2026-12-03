@@ -25,7 +25,7 @@
 # base an agent image layers on (docker/Dockerfile's header), and every room config that
 # names it has called it `daedalus-runtime` since the first one.
 #
-# techne and liminal are not on PyPI. They come from checkouts of the tags the Dockerfile
+# techne and liminal come from checkouts of the tags the Dockerfile
 # pins (TECHNE_VERSION, LIMINAL_VERSION), handed to the build as the named contexts the
 # Dockerfile already takes, so the build needs no index and no token.
 #
