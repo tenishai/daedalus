@@ -99,8 +99,11 @@ def test_release_publishes_to_pypi_last_by_trusted_publishing_from_a_tag():
     assert oidc == ["pypi"], f"only the pypi job may mint an OIDC token, not {oidc}"
     pypi = jobs["pypi"]
     assert "release" in pypi["needs"], "PyPI goes after the image and the GitHub release"
-    assert pypi["environment"]["name"] == "pypi", "the PyPI trusted publisher names this environment"
-    publish = [s for s in pypi["steps"] if s.get("uses", "").startswith("pypa/gh-action-pypi-publish@")]
+    assert pypi["environment"]["name"] == "pypi", "the trusted publisher names this environment"
+    action = "pypa/gh-action-pypi-publish@"
+    publish = [s for s in pypi["steps"] if s.get("uses", "").startswith(action)]
     assert len(publish) == 1
-    assert publish[0].get("if") == "github.ref_type == 'tag'", "a dry run builds and checks, never uploads"
-    assert not {"password", "user"} & set(publish[0].get("with", {})), "Trusted Publishing takes no token"
+    step = publish[0]
+    assert step.get("if") == "github.ref_type == 'tag'", "a dry run never uploads"
+    given = set(step.get("with", {}))
+    assert not {"password", "user"} & given, "Trusted Publishing takes no token"
