@@ -82,13 +82,15 @@ class DiarySource:
     escalation = False
 
     def search(self, topic, limit):
-        return [{
-            "content": f"diary line about {topic}",
-            "source_url": "file:///op/x.jsonl#L7",
-            "ts": "2026-05-06 14:02:11",
-            "source": "claude-code",
-            "project": "x",
-        }]
+        return [
+            {
+                "content": f"diary line about {topic}",
+                "source_url": "file:///op/x.jsonl#L7",
+                "ts": "2026-05-06 14:02:11",
+                "source": "claude-code",
+                "project": "x",
+            }
+        ]
 
     def health(self):
         return True
@@ -131,6 +133,28 @@ async def test_bundle_named_recall_sources_are_allowed_without_a_config_write(ho
     assert any(h["source"] == "diary" for h in with_diary)
     assert any(h["source"] == "liminal_archivist" for h in with_diary)
     assert (home / "config.yaml").read_text() == before
+
+
+async def test_an_agent_built_from_a_bundle_hands_its_recall_sources_to_the_store(
+    home, monkeypatch
+):
+    """#265: agent.yaml's memory.recall_sources reaches the store the Agent builds itself,
+    so the diary answers recall with no config.yaml change."""
+    monkeypatch.setattr(rs, "entry_points", lambda group: [PoolEntryPoint(), DiaryEntryPoint()])
+    b = home / "bundle"
+    b.mkdir()
+    (b / "agent.yaml").write_text(
+        "name: x\nmodel:\n  id: m\ntools:\n  provider: none\n"
+        f"memory:\n  personal: techne\n  home: {home}\n  recall_sources: [diary]\n"
+    )
+    (b / "agent-card.json").write_text("{}")
+    (b / "persona.md").write_text("You are x.")
+
+    agent = Agent(Bundle.load(b), llm=ScriptedLLM(), tools=FakeTools([]))
+
+    assert isinstance(agent.memory, TechneMemoryStore)
+    assert agent.memory.recall_sources == ["diary"]
+    assert any(h["source"] == "diary" for h in await agent.memory.recall_hits("zephyr"))
 
 
 async def test_recall_keeps_full_local_content_past_the_clip(home):
