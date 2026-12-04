@@ -106,6 +106,10 @@ def test_release_publishes_to_pypi_last_by_trusted_publishing_from_a_tag():
     # The publishing job runs no script, so no build dependency fetched from PyPI runs
     # where the OIDC token can be minted (pypa/gh-action-pypi-publish's README).
     assert [s for s in pypi["steps"] if "run" in s] == []
+    used = [s.get("uses", "").split("@")[0] for s in pypi["steps"]]
+    assert used == ["actions/download-artifact", "pypa/gh-action-pypi-publish"], (
+        f"the token job fetches the built files and publishes them, nothing else: {used}"
+    )
     assert pypi["environment"]["name"] == "pypi", "the trusted publisher names this environment"
     action = "pypa/gh-action-pypi-publish@"
     publish = [s for s in pypi["steps"] if s.get("uses", "").startswith(action)]
