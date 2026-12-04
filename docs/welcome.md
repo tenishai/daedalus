@@ -65,10 +65,10 @@ same bundle must run either way. A model tier can also name the engine (below).
   tools reach it through a loopback MCP server inside the daedalus process, so the
   allowlist and gates still apply. Reach for it when: you want Claude Code's own loop and,
   if you list them in `engine.claude_code.builtin_tools`, its built-ins (Read, Grep,
-  Bash). Cost: checkpoints, `on_exhausted`, `context_tokens` and `max_repeats` are not
-  honoured, `model.budget.per_task_tokens` is refused at load, and Claude Code approves
-  some built-in calls itself (read-only ones, its permission mode, the agent's own allow
-  rules) without reaching daedalus's gates. Leaving a built-in out of `builtin_tools` is
+  Bash). Cost: checkpoints, `on_exhausted`, `on_truncated`, `context_tokens` and
+  `max_repeats` are not honoured, `model.budget.per_task_tokens` is refused at load, and
+  Claude Code approves some built-in calls itself (read-only ones, its permission mode,
+  the agent's own allow rules) without reaching daedalus's gates. Leaving a built-in out of `builtin_tools` is
   the only way to be sure it can't run. Needs the `claude-code` extra.
 
 ### Model: a model id or a tier
@@ -216,6 +216,11 @@ be started with its tool-call parser enabled; see vLLM's tool-calling docs for t
   a row has that call refused with a note to change course; one more ends the loop.
   **`tools.on_exhausted`**: `wrap_up` (the default) makes one last tool-free call for a
   partial answer, `stop` replies with the limit message.
+- **`tools.on_truncated`** (litellm engine): what a reply cut off by `max_tokens` with no
+  tool call becomes. `reply` (default) returns it marked `[reply truncated ...]`, as before;
+  `fail` returns it as a FAILED task (702); `continue` asks the model to carry on, bounded by
+  the task's time (and `max_steps` when set). A cut-off reply's tool calls are never run,
+  whatever this says: each gets an error result asking the model to re-issue it.
 - **`model.budget.per_task_tokens`**: a token budget per task (litellm engine only).
 
 Both timeouts must be positive; a bundle can raise them, not turn them off.
