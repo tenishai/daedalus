@@ -177,8 +177,8 @@ def sampling_kwargs(
 
         raise BundleError(
             f"model.sampling sets {', '.join(sorted(merged))} for {model}, and the Claude "
-            "API rejects sampling parameters on current models; remove model.sampling "
-            "for Claude routes"
+            "API rejects temperature, top_p and top_k on current models (and with "
+            "extended thinking on older ones); remove model.sampling for Claude routes"
         )
     kwargs = {k: merged[k] for k in _TOP_LEVEL_SAMPLING if k in merged}
     body = {k: merged[k] for k in _BODY_SAMPLING if k in merged}
