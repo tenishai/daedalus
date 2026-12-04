@@ -46,8 +46,9 @@ ARG TECHNE_VERSION=0.19.1
 ARG LIMINAL_VERSION=0.11.0
 FROM scratch AS techne
 FROM scratch AS liminal
-# The diary reader (#265), off unless `--build-context daffyne=` names a checkout or
-# `--build-arg DIARY=1` asks for it from the index.
+# The diary reader (#265), off unless `--build-context daffyne=` names a checkout (the
+# one way today) or `--build-arg DIARY=1` asks for it from the index (once daffyne is
+# published there; it is not yet).
 FROM scratch AS daffyne
 
 FROM python:3.12-slim AS build
