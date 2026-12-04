@@ -65,11 +65,12 @@ same bundle must run either way. A model tier can also name the engine (below).
   tools reach it through a loopback MCP server inside the daedalus process, so the
   allowlist and gates still apply. Reach for it when: you want Claude Code's own loop and,
   if you list them in `engine.claude_code.builtin_tools`, its built-ins (Read, Grep,
-  Bash). Cost: checkpoints, `on_exhausted`, `on_truncated`, `context_tokens` and
-  `max_repeats` are not honoured, `model.budget.per_task_tokens` is refused at load, and
-  Claude Code approves some built-in calls itself (read-only ones, its permission mode,
-  the agent's own allow rules) without reaching daedalus's gates. Leaving a built-in out of `builtin_tools` is
-  the only way to be sure it can't run. Needs the `claude-code` extra.
+  Bash). Cost: checkpoints, `on_exhausted`, `on_truncated`, `context_tokens`,
+  `max_repeats` and `retry_malformed` are not honoured, `model.budget.per_task_tokens` is
+  refused at load, and Claude Code approves some built-in calls itself (read-only ones,
+  its permission mode, the agent's own allow rules) without reaching daedalus's gates.
+  Leaving a built-in out of `builtin_tools` is the only way to be sure it can't run. Needs
+  the `claude-code` extra.
 
 ### Model: a model id or a tier
 
@@ -221,6 +222,13 @@ be started with its tool-call parser enabled; see vLLM's tool-calling docs for t
   `fail` returns it as a FAILED task (702); `continue` asks the model to carry on, bounded by
   the task's time (and `max_steps` when set). A cut-off reply's tool calls are never run,
   whatever this says: each gets an error result asking the model to re-issue it.
+- **`tools.retry_malformed`** (default 0, at most 5, litellm engine only): when a reply's
+  tool calls name no offered tool, carry arguments that aren't JSON, or leave out a required
+  argument, ask again up to this many times on a scratch copy of the history that says what
+  was wrong. Only the reply finally used is kept, so the failed attempts don't become
+  examples the model copies. A reply cut off by `max_tokens` is not retried: the
+  truncation rule above handles it. Cost: each retry is a model call charged to the budget.
+  Spent, the last reply is used as before.
 - **`model.budget.per_task_tokens`**: a token budget per task (litellm engine only).
 
 Both timeouts must be positive; a bundle can raise them, not turn them off.
