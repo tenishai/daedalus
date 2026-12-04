@@ -68,7 +68,8 @@ same bundle must run either way. A model tier can also name the engine (below).
   Bash). Cost: checkpoints, `on_exhausted`, `on_truncated`, `context_tokens`,
   `max_repeats`, `retry_malformed`, `compact` (Claude Code compacts on its own) and
   `model.thinking` are not honoured. `model.sampling` and `model.sampling_by_thinking`
-  are refused at load on a Claude `model.id` and ignored on any other.
+  are refused at load on a Claude `model.id` and ignored on any other; a claude-code
+  tier in `tiers.yaml` may not set sampling at all.
   `model.budget.per_task_tokens` is refused at load. Claude Code approves some built-in
   calls itself (read-only ones, its permission mode, the agent's own allow rules)
   without reaching daedalus's gates.

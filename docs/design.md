@@ -387,7 +387,8 @@ What a bundle author needs to know about `claude-code`:
   run with no partial answer.
 - **`model.sampling` and `model.sampling_by_thinking` are refused at load on a Claude
   `model.id`**, as under litellm, because recent Claude models reject these parameters.
-  On any other `model.id` they are ignored.
+  On any other `model.id` they are ignored. A claude-code tier in `tiers.yaml` that sets
+  `sampling` or `sampling_by_thinking` is refused at load whatever its `id`.
 - **`model.budget.per_task_tokens` is refused at load**, because a token budget can't
   stop a loop Claude Code runs itself.
 
