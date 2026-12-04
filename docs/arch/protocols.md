@@ -1,6 +1,6 @@
 ---
 card: arch-card:daedalus-protocols
-updated: 2026-11-21
+updated: 2026-12-03
 anchor: src/daedalus/protocols.py sha=da94bab9e7e465aefc17a8ff3282a6166fd57144
 ---
 # protocols — the collaborator seams optional extras implement
