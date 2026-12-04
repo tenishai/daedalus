@@ -347,7 +347,10 @@ prompt, which names the day it summarises instead of a clock line.
 3. **`## Skills`**, one line per assigned skill (``- `id` — summary``) and an instruction
    to call `skills.load(name)` before acting on one. It appears only when `tools.allow`
    admits `skills.load` (#63).
-4. **`## Recalled context`**: what personal memory recalled for this task.
+4. **`## What you remember`**: what memory recalled for this task, opened by a short note
+   on what each kind of line is, then one line per row with where it came from:
+   `(memory)` for the agent's own knowledge, or the source, date and link of a row from a
+   recall source such as a diary (#265, #169).
 5. **`## Notices`**: what `pre_task` law hooks returned, and the Slack wake mode when
    the task came from Slack (#147).
 
