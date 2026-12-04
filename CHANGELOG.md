@@ -61,7 +61,7 @@ Issue and pull request numbers all refer to this repository, written in full.
   `recall.allowed_sources` in memory on every load, so nothing is written to the memory
   volume. `recall_hits` keeps a row's `ts` and `source_url` when the source gives them,
   and the agent now reads hits, not bare strings: the system prompt's block is headed
-  `## What you remember`, opens with one sentence saying what a `(memory)` line is and
+  `## What you remember`, opens with a short note saying what a `(memory)` line is and
   what a line with another source, a date and a link is (someone else's words from that
   time, to cite and never claim), and each bullet carries its provenance:
   `- (daffyne, 2026-05-06, file:///…/s1.jsonl#L13660) the request coalescing is actually

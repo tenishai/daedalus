@@ -4,9 +4,10 @@
 #
 #   1. The bundle: with BUNDLE_ARTIFACT set it is pulled from the registry at start
 #      (bundle_pull.py); otherwise the image's own /bundle (or $1) is used, as before.
-#   2. Memory replication: with MEMORY_REPLICA_BUCKET set, litestream replicates
+#   2. The diary reader's config, when the memory volume carries one (DAFFYNE_CONFIG).
+#      It is exported before step 3, whose litestream branch execs the agent.
+#   3. Memory replication: with MEMORY_REPLICA_BUCKET set, litestream replicates
 #      /techne/techne.db to gs://<bucket>/<agent>/techne and supervises the agent.
-#   3. The diary reader's config, when the memory volume carries one (DAFFYNE_CONFIG).
 #   4. The agent: seeded, then served (run.sh).
 set -eu
 
