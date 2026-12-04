@@ -46,17 +46,6 @@ Issue and pull request numbers all refer to this repository, written in full.
   to 12 error-looking lines from what it replaced, so a failing test's message outlives
   its log. Absent, nothing changes: every result is resent on every call, as before. The
   prompt cache breaks once at each compaction.
-  of it, read again later), then the oldest results, and stops once the prompt is
-  estimated under `target_ratio` (default 0.5) of `at_tokens`. A stub keeps up to 12
-  error-looking lines from what it replaced, so a failing test's message outlives its log.
-  Absent, nothing changes: every result is resent on every call, as before. The prompt
-  cache breaks once at each compaction.
-  `tools.context_tokens`. Stubbing goes stale file views first (a file read again later),
-  then the oldest results, and stops once the prompt is estimated under `target_ratio`
-  (default 0.5) of `at_tokens`. A stub keeps up to 12 error-looking lines from what it
-  replaced, so a failing test's message outlives its log. Absent, nothing changes: every
-  result is resent on every call, as before. The prompt cache breaks once at each
-  compaction.
 - **`model.sampling` and `model.sampling_by_thinking` set a model's sampling** (litellm
   engine only). Until now daedalus sent no sampling parameters, so a hosted or local
   model ran at its server's defaults. Set fields are sent (`temperature`, `top_p`,
