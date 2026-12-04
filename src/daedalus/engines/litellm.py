@@ -351,9 +351,22 @@ class LiteLLMEngine:
                     # that was finally used. 0 (the default) = never: the reply is
                     # used as it came. The retries share the step's landing: a re-ask
                     # still running at land_at is cut like any other model call.
+                    # A reply cut off by max_tokens is not retried: its unparsed
+                    # arguments are the cut, not a fault, and the truncation guard
+                    # below tells the model the real reason. Nor is one whose prompt
+                    # already reached context_tokens: the re-ask would be larger still.
                     for attempt in range(1, retry_malformed + 1):
                         reasons = malformed_reasons(tool_calls, resolve, offered)
-                        if not any(reasons) or budget.remaining() == 0:
+                        if (
+                            truncated
+                            or not any(reasons)
+                            or budget.remaining() == 0
+                            or (
+                                context_limit
+                                and response.input_tokens is not None
+                                and response.input_tokens >= context_limit
+                            )
+                        ):
                             break
                         # The trace says what kind of fault each call had, never
                         # its text: a bad-JSON reason quotes the raw arguments,

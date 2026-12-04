@@ -175,3 +175,28 @@ async def test_a_retry_still_running_at_the_landing_is_cut(tmp_path):
     assert tools.calls == []
     assert task.state is TaskState.FAILED and task.reason_code is ReasonCode.ESCALATION
     assert task.agent_text().startswith("I did not get far.")
+
+
+async def test_a_reply_cut_by_max_tokens_is_not_retried_as_malformed(tmp_path):
+    # Its unparsed arguments are the cut: the truncation guard says so, not a retry.
+    cut = LLMResponse(
+        text="", tool_calls=[ToolCall(id="bad", name="files__read",
+                                      arguments={"_raw": '{"path": "/very/long'})],
+        finish_reason="length",
+    )
+    events = []
+    llm, tools, task = await run(tmp_path, "  retry_malformed: 2\n", cut, events=events)
+    kinds = [e["type"] for e in events]
+    assert "malformed_retry" not in kinds and "truncated_calls" in kinds
+    assert tools.calls == []
+    assert "output token limit" in llm.calls[1][-1]["content"]
+
+
+async def test_a_reply_over_the_context_limit_is_not_retried(tmp_path):
+    events = []
+    llm, tools, task = await run(
+        tmp_path, "  retry_malformed: 2\n  context_tokens: 50\n  on_exhausted: stop\n",
+        UNKNOWN, events=events,
+    )
+    assert "malformed_retry" not in [e["type"] for e in events]
+    assert len(llm.calls) == 1 and task.reason_code is ReasonCode.BUDGET_EXHAUSTED
