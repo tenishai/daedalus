@@ -80,7 +80,7 @@ def test_nothing_set_sends_nothing():
 
 
 def test_a_claude_route_refuses_sampling():
-    with pytest.raises(BundleError, match="Claude API rejects sampling"):
+    with pytest.raises(BundleError, match="Claude API rejects temperature, top_p and top_k"):
         LiteLLMClient("anthropic/claude-sonnet-5-5", sampling=SamplingSpec(temperature=0.5))
     # Nothing set is still fine on Claude.
     LiteLLMClient("anthropic/claude-sonnet-5-5", sampling=SamplingSpec())

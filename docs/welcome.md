@@ -66,11 +66,12 @@ same bundle must run either way. A model tier can also name the engine (below).
   allowlist and gates still apply. Reach for it when: you want Claude Code's own loop and,
   if you list them in `engine.claude_code.builtin_tools`, its built-ins (Read, Grep,
   Bash). Cost: checkpoints, `on_exhausted`, `on_truncated`, `context_tokens`,
-  `max_repeats`, `retry_malformed` and `compact` (Claude Code compacts on its own) are not
-  honoured, `model.budget.per_task_tokens` is refused at load, and Claude Code approves
-  some built-in calls itself (read-only ones, its permission mode, the agent's own allow
-  rules) without reaching daedalus's gates. Leaving a built-in out of `builtin_tools` is
-  the only way to be sure it can't run. Needs the `claude-code` extra.
+  `max_repeats`, `retry_malformed`, `compact` (Claude Code compacts on its own),
+  `model.thinking` and `model.sampling` are not honoured, `model.budget.per_task_tokens`
+  is refused at load, and Claude Code approves some built-in calls itself (read-only ones,
+  its permission mode, the agent's own allow rules) without reaching daedalus's gates.
+  Leaving a built-in out of `builtin_tools` is the only way to be sure it can't run. Needs
+  the `claude-code` extra.
 
 ### Model: a model id or a tier
 
@@ -222,8 +223,9 @@ be started with its tool-call parser enabled; see vLLM's tool-calling docs for t
   coding and thinking off `{temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty:
   1.5}`. `top_k`, `min_p` and `repetition_penalty` ride in the request body
   (`extra_body`), which vLLM, llama.cpp, SGLang and OpenRouter read. Claude routes refuse
-  any sampling at load, because the Claude API rejects sampling parameters on current
-  models. A tiers entry may carry both blocks; the bundle's own block wins.
+  any sampling at load, because the Claude API rejects temperature, top_p and top_k on
+  current models (and with extended thinking on older ones). A tiers entry may carry both
+  blocks; the bundle's own block wins. A `claude-code` tier entry may not carry them.
 - **`tools.max_steps`** (unset: no count of steps), **`tools.context_tokens`**,
   **`tools.max_repeats`** (default 5): when the loop counts as exhausted before its time
   is up. A model that makes the same call with the same arguments `max_repeats` times in
