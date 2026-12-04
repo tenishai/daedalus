@@ -249,15 +249,23 @@ def _error_lines(content: str) -> list[str]:
 
 
 def _read_key(name: str, arguments: str):
-    """(tool, path) for a call that reads a file, else None: the key that makes an
-    earlier read of the same file a stale view (architect pattern 0486f0e9971c61be)."""
+    """((tool, path), part) for a call that reads a file, else None. `part` is None for
+    a whole-file read and (offset, limit) for a read of part of it (files.read takes
+    both). An earlier read is a stale view (architect pattern 0486f0e9971c61be) only
+    when a later read of the same file covers it: a whole-file read, or the same part.
+    Lines 1-200 then 201-400 of one file are two parts, and neither replaces the other."""
     if not name.endswith("read"):
         return None
     try:
-        path = json.loads(arguments or "{}").get("path")
+        args = json.loads(arguments or "{}")
+        path = args.get("path")
     except (ValueError, AttributeError):
         return None
-    return (name, path) if isinstance(path, str) and path else None
+    if not (isinstance(path, str) and path):
+        return None
+    offset, limit = args.get("offset"), args.get("limit")
+    part = None if offset is None and limit is None else (offset, limit)
+    return (name, path), part
 
 
 def compact_tool_results(
@@ -283,12 +291,21 @@ def compact_tool_results(
             entry = (function.get("name", "?"), function.get("arguments", ""))
             calls[call.get("id")] = entry
             order.append((call.get("id"), _read_key(*entry)))
-    later_reads, stale = set(), set()
+    # Walk newest first: per file, the parts read later and whether a later read took
+    # the whole file. An earlier read is stale when one of those covers it.
+    later: dict = {}
+    stale = set()
     for call_id, key in reversed(order):
-        if key is not None:
-            if key in later_reads:
-                stale.add(call_id)
-            later_reads.add(key)
+        if key is None:
+            continue
+        file, part = key
+        whole, parts = later.setdefault(file, [False, set()])
+        if whole or part in parts:
+            stale.add(call_id)
+        if part is None:
+            later[file][0] = True
+        else:
+            parts.add(part)
 
     tool_slots = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
     candidates = []
@@ -318,6 +335,8 @@ def compact_tool_results(
         errors = _error_lines(content)
         if errors:
             stub += "\nError-looking lines it contained:\n" + "\n".join(errors)
+        if len(stub) >= len(content):
+            continue  # a stub this long would save nothing; keep the result whole
         messages[i] = {**messages[i], "content": stub}
         count += 1
         removed += len(content) - len(stub)
@@ -594,7 +613,8 @@ class LiteLLMEngine:
                 break
             # tools.compact: once this prompt reached at_tokens, stub the old results
             # before the next call sends them all again. Unset = never. Past the time
-            # check above, so a wrap-up call still sees every result whole.
+            # check above, so the step that ran out of time is not compacted: the
+            # wrap-up sees its results, and everything an earlier compaction left whole.
             compact = spec.tools.compact
             if (
                 compact is not None

@@ -3,13 +3,16 @@
 Off by default: a bundle without the block must send exactly what it sent before.
 """
 
+import asyncio
 import copy
 
 import pytest
 
+from daedalus.agent import Agent
+from daedalus.bundle import Bundle
 from daedalus.engines.litellm import compact_tool_results
 from daedalus.protocols import LLMResponse, ToolCall
-from daedalus.task import Task
+from daedalus.task import ReasonCode, Task
 from tests.fakes import FakeTools, ScriptedLLM
 from tests.test_agent_tools import READ_SPEC, make_agent
 
@@ -177,3 +180,88 @@ def test_the_error_lines_are_capped():
     messages = _history(("t", "exec__run", "", log), ("u", "exec__run", "", "ok"))
     compact_tool_results(messages, keep_recent=1, min_chars=100)
     assert _content(messages, "t").count("error number") == 12
+
+
+def test_two_different_parts_of_one_file_are_not_stale_views():
+    def part(call_id, offset):
+        return {"role": "assistant", "content": None, "tool_calls": [
+            {"id": call_id, "type": "function", "function": {
+                "name": "files__read",
+                "arguments": f'{{"path": "/big", "offset": {offset}, "limit": 200}}'}}]}
+    messages = [
+        {"role": "user", "content": "go"},
+        *_history(("a", "files__read", "/older", BIG))[1:],
+        part("p1", 1), {"role": "tool", "tool_call_id": "p1", "content": BIG},
+        part("p2", 201), {"role": "tool", "tool_call_id": "p2", "content": BIG},
+        part("p3", 201), {"role": "tool", "tool_call_id": "p3", "content": BIG},
+        *_history(("d", "exec__run", "", "ok"))[1:],
+    ]
+    # Room for one stub. p2 is stale (p3 read the same part); p1 is not, since nothing
+    # read lines 1-200 again.
+    count, _ = compact_tool_results(messages, keep_recent=1, min_chars=100, target_chars=1)
+    assert count == 1
+    assert "later read of the same file" in _content(messages, "p2")
+    assert _content(messages, "p1") == BIG and _content(messages, "a") == BIG
+    # With no target, p1 and the older read are stubbed too, but never called replaced.
+    compact_tool_results(messages, keep_recent=1, min_chars=100)
+    assert _content(messages, "p1").startswith("[earlier result removed")
+    assert "later read" not in _content(messages, "p1")
+
+
+def test_a_whole_file_read_makes_an_earlier_part_stale():
+    messages = [
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "p", "type": "function",
+            "function": {"name": "files__read",
+                         "arguments": '{"path": "/big", "offset": 1, "limit": 200}'}}]},
+        {"role": "tool", "tool_call_id": "p", "content": BIG},
+        *_history(("w", "files__read", "/big", BIG), ("d", "exec__run", "", "ok"))[1:],
+    ]
+    compact_tool_results(messages, keep_recent=1, min_chars=100, target_chars=1)
+    assert "later read of the same file" in _content(messages, "p")
+
+
+def test_a_stub_no_shorter_than_its_result_is_not_made():
+    errors = "\n".join(f"error: assertion failed in test_case_number_{i:02d} at line {i}"
+                       for i in range(12))
+    content = errors + "\n" + "y" * max(0, 1001 - len(errors) - 1)
+    messages = _history(("a", "files__read", "/" + "p" * 190, content),
+                        ("d", "exec__run", "", "ok"))
+    assert compact_tool_results(messages, keep_recent=1, min_chars=1000) == (0, 0)
+    assert _content(messages, "a") == content
+
+
+class SlowLastReadTools:
+    """files.read answers BIG at once, except for /hang, which never returns."""
+
+    async def tools(self):
+        return [READ_SPEC]
+
+    async def call(self, name, payload):
+        if payload.get("path") == "/hang":
+            await asyncio.Event().wait()
+        return BIG
+
+
+async def test_the_step_that_ran_out_of_time_is_not_compacted(tmp_path):
+    # Only the last step's prompt reaches at_tokens, and its tool call runs past the
+    # landing: the loop stops there, so the wrap-up sees the earlier results whole.
+    def read(i, path, input_tokens):
+        return LLMResponse(text="", tool_calls=[
+            ToolCall(id=f"c{i}", name="files__read", arguments={"path": path})],
+            input_tokens=input_tokens)
+    llm = SnapshotLLM(read(1, "/f1", 10), read(2, "/f2", 10), read(3, "/hang", 50000),
+                      "partial")
+    (tmp_path / "agent.yaml").write_text(
+        "name: x\nmodel:\n  id: m\ntask_timeout: 0.5\n"
+        "tools:\n  provider: none\n  compact:\n    at_tokens: 40000\n    keep_recent: 1\n"
+        "  allow: [files.read]\n"
+    )
+    (tmp_path / "agent-card.json").write_text("{}")
+    (tmp_path / "persona.md").write_text("You are x.")
+    agent = Agent(Bundle.load(tmp_path), llm=llm, tools=SlowLastReadTools())
+    task = await asyncio.wait_for(agent.handle_task(Task.from_text("go")), 5)
+    assert task.reason_code is ReasonCode.ESCALATION
+    wrap_up = llm.calls[-1]
+    assert llm.tools_seen[-1] is None
+    assert [m["content"] for m in tool_messages(wrap_up)][:2] == [BIG, BIG]

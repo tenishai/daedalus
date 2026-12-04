@@ -66,11 +66,11 @@ same bundle must run either way. A model tier can also name the engine (below).
   allowlist and gates still apply. Reach for it when: you want Claude Code's own loop and,
   if you list them in `engine.claude_code.builtin_tools`, its built-ins (Read, Grep,
   Bash). Cost: checkpoints, `on_exhausted`, `on_truncated`, `context_tokens`,
-  `max_repeats` and `retry_malformed` are not honoured, `model.budget.per_task_tokens` is
-  refused at load, and Claude Code approves some built-in calls itself (read-only ones,
-  its permission mode, the agent's own allow rules) without reaching daedalus's gates.
-  Leaving a built-in out of `builtin_tools` is the only way to be sure it can't run. Needs
-  the `claude-code` extra.
+  `max_repeats`, `retry_malformed` and `compact` (Claude Code compacts on its own) are not
+  honoured, `model.budget.per_task_tokens` is refused at load, and Claude Code approves
+  some built-in calls itself (read-only ones, its permission mode, the agent's own allow
+  rules) without reaching daedalus's gates. Leaving a built-in out of `builtin_tools` is
+  the only way to be sure it can't run. Needs the `claude-code` extra.
 
 ### Model: a model id or a tier
 
@@ -233,10 +233,11 @@ be started with its tool-call parser enabled; see vLLM's tool-calling docs for t
   `target_ratio` default 0.5, litellm engine only): once a prompt reaches `at_tokens`,
   older tool results are replaced by a one-line stub naming the call until the prompt is
   estimated under `target_ratio` of `at_tokens`, so a long task stays under
-  `context_tokens`. Stale file views (a file read again later) go first, then the oldest
-  results, and a stub keeps up to 12 error-looking lines of what it replaced. Cost: the
-  model has to repeat a call to see a stubbed result again, and the prompt cache breaks
-  once at each compaction. Absent, every result is resent on every call.
+  `context_tokens`. Stale file views (a file, or the same part of it, read again later) go
+  first, then the oldest results, and a stub keeps up to 12 error-looking lines of what it
+  replaced. Cost: the model has to repeat a call to see a stubbed result again, and the
+  prompt cache breaks once at each compaction. Absent, every result is resent on every
+  call.
 - **`model.budget.per_task_tokens`**: a token budget per task (litellm engine only).
 
 Both timeouts must be positive; a bundle can raise them, not turn them off.
