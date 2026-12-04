@@ -65,10 +65,10 @@ same bundle must run either way. A model tier can also name the engine (below).
   tools reach it through a loopback MCP server inside the daedalus process, so the
   allowlist and gates still apply. Reach for it when: you want Claude Code's own loop and,
   if you list them in `engine.claude_code.builtin_tools`, its built-ins (Read, Grep,
-  Bash). Cost: checkpoints, `on_exhausted`, `context_tokens` and `max_repeats` are not
-  honoured, `model.budget.per_task_tokens` is refused at load, and Claude Code approves
-  some built-in calls itself (read-only ones, its permission mode, the agent's own allow
-  rules) without reaching daedalus's gates. Leaving a built-in out of `builtin_tools` is
+  Bash). Cost: checkpoints, `on_exhausted`, `on_truncated`, `context_tokens` and
+  `max_repeats` are not honoured, `model.budget.per_task_tokens` is refused at load, and
+  Claude Code approves some built-in calls itself (read-only ones, its permission mode,
+  the agent's own allow rules) without reaching daedalus's gates. Leaving a built-in out of `builtin_tools` is
   the only way to be sure it can't run. Needs the `claude-code` extra.
 
 ### Model: a model id or a tier

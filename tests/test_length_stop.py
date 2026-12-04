@@ -133,3 +133,34 @@ async def test_on_truncated_continue_is_bounded_by_the_tasks_time(tmp_path):
     task = await asyncio.wait_for(agent.handle_task(Task.from_text("go")), 5)
     assert task.state is TaskState.FAILED and task.reason_code is ReasonCode.ESCALATION
     assert llm.calls > 1
+
+
+def big_cut(*calls, text=""):
+    return LLMResponse(
+        text=text, tool_calls=list(calls), finish_reason="length",
+        input_tokens=5000, output_tokens=10,
+    )
+
+
+async def test_a_cut_reply_with_calls_over_the_context_limit_stops_the_task(tmp_path):
+    # Refusing the calls would send a still larger prompt: context_tokens comes first.
+    llm = ScriptedLLM(*[big_cut(WRITE) for _ in range(5)], "done")
+    tools = FakeTools([READ_SPEC, WRITE_SPEC])
+    agent = make_agent(
+        tmp_path, allow=["files.write"], llm=llm, tools=tools,
+        tools_extra="  context_tokens: 4000\n  on_exhausted: stop\n",
+    )
+    task = await agent.handle_task(Task.from_text("write it"))
+    assert len(llm.calls) == 1 and tools.calls == []
+    assert task.state is TaskState.FAILED and task.reason_code is ReasonCode.BUDGET_EXHAUSTED
+
+
+async def test_on_truncated_continue_over_the_context_limit_stops_the_task(tmp_path):
+    llm = ScriptedLLM(*[big_cut(text="more") for _ in range(5)], "done")
+    agent = make_agent(
+        tmp_path, allow=[], llm=llm,
+        tools_extra="  on_truncated: continue\n  context_tokens: 4000\n  on_exhausted: stop\n",
+    )
+    task = await agent.handle_task(Task.from_text("go"))
+    assert len(llm.calls) == 1
+    assert task.state is TaskState.FAILED and task.reason_code is ReasonCode.BUDGET_EXHAUSTED

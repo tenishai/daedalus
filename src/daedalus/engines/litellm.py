@@ -283,6 +283,19 @@ class LiteLLMEngine:
                 tool_calls = salvage_tool_calls(response.text, set(by_munged))
                 if tool_calls:
                     emit("salvage", count=len(tool_calls))
+            if (
+                context_limit
+                and response.input_tokens is not None
+                and response.input_tokens >= context_limit
+                and (tool_calls or (truncated and spec.tools.on_truncated == "continue"))
+            ):
+                # Stop before the tool results grow the context further (#98). Ahead of
+                # both truncated paths below: refusing a cut-off reply's calls, or asking
+                # it to continue, sends a still larger prompt, so it must not get past
+                # the limit either. A final answer is still returned whatever its size.
+                emit("context_limit", input_tokens=response.input_tokens)
+                exhausted = "context"
+                break
             if not tool_calls:
                 if truncated and spec.tools.on_truncated == "continue":
                     # A reply cut off before it finished is not an answer: ask the
@@ -319,15 +332,6 @@ class LiteLLMEngine:
                     last_attempt = f"{canonical} -> {note[:200]}"
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": note})
                 continue
-            if (
-                context_limit
-                and response.input_tokens is not None
-                and response.input_tokens >= context_limit
-            ):
-                # Stop before the tool results grow the context further (#98).
-                emit("context_limit", input_tokens=response.input_tokens)
-                exhausted = "context"
-                break
             # The same call with the same arguments, over and over, is a model stuck
             # in a loop (#100): each repeat costs a step and returns what it already
             # has. Count consecutive identical calls, across steps and within one.
