@@ -91,3 +91,30 @@ def test_release_actions_are_pinned_and_publish_only_from_a_tag():
     assert pushes, "no step publishes the image"
     for s in pushes:
         assert "publish == 'true'" in s.get("if", ""), "an image is pushed only from a vX.Y.Z tag"
+
+
+def test_release_publishes_to_pypi_last_by_trusted_publishing_from_a_tag():
+    jobs = _release_jobs()
+    oidc = [name for name, job in jobs.items() if job.get("permissions", {}).get("id-token")]
+    assert oidc == ["pypi"], f"only the pypi job may mint an OIDC token, not {oidc}"
+    build, pypi = jobs["pypi-build"], jobs["pypi"]
+    assert "release" in build["needs"], "PyPI goes after the image and the GitHub release"
+    assert build["permissions"] == {"contents": "read"}, "the build runs unpinned code: no token"
+    assert sorted(pypi["needs"]) == ["checks", "pypi-build"]
+    assert pypi["permissions"] == {"id-token": "write"}, "the token, and nothing beside it"
+    assert pypi.get("if") == "github.ref_type == 'tag'", "a dry run never asks for the token"
+    # The publishing job runs no script, so no build dependency fetched from PyPI runs
+    # where the OIDC token can be minted (pypa/gh-action-pypi-publish's README).
+    assert [s for s in pypi["steps"] if "run" in s] == []
+    used = [s.get("uses", "").split("@")[0] for s in pypi["steps"]]
+    assert used == ["actions/download-artifact", "pypa/gh-action-pypi-publish"], (
+        f"the token job fetches the built files and publishes them, nothing else: {used}"
+    )
+    assert pypi["environment"]["name"] == "pypi", "the trusted publisher names this environment"
+    action = "pypa/gh-action-pypi-publish@"
+    publish = [s for s in pypi["steps"] if s.get("uses", "").startswith(action)]
+    assert len(publish) == 1
+    step = publish[0]
+    assert step.get("if") == "github.ref_type == 'tag'", "a dry run never uploads"
+    given = set(step.get("with", {}))
+    assert not {"password", "user"} & given, "Trusted Publishing takes no token"
