@@ -41,11 +41,11 @@ Issue and pull request numbers all refer to this repository, written in full.
   order and tool call ids are kept, so any OpenAI-compatible server accepts the result,
   and a `compact` trace event says what was removed. `at_tokens` must sit below
   `tools.context_tokens`. Stubbing goes stale file views first (a file, or the same part
-  of it, read again later), then the oldest results, and stops once the prompt is
-  estimated under `target_ratio` (default 0.5) of `at_tokens`. A stub keeps up to 12
-  error-looking lines from what it replaced, so a failing test's message outlives its log.
-  Absent, nothing changes: every result is resent on every call, as before. The prompt
-  cache breaks once at each compaction.
+  of it, read again later and successfully), then the oldest results, and stops once the
+  prompt is estimated under `target_ratio` (default 0.5) of `at_tokens`. A stub keeps up
+  to 12 error-looking lines from what it replaced, so a failing test's message outlives
+  its log. Absent, nothing changes: every result is resent on every call, as before. The
+  prompt cache breaks once at each compaction.
 
 ## [0.11.1] — 2026-12-02
 
