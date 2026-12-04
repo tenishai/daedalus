@@ -39,7 +39,8 @@ aws = ["boto3>=1.34"]
 techne = ["tenish-techne[vectors]>=0.19.1"]
 # A transcript diary as a recall source (#265): daffyne registers a `techne.recall_sources`
 # entry point; a bundle names it in memory.recall_sources. Pure Python plus duckdb. Not on
-# PyPI: install from the tenish index or a sibling checkout (docker/Dockerfile: DIARY).
+# PyPI or the tenish index yet: today install it from a sibling ../daffyne checkout
+# (docker/Dockerfile: --build-context daffyne=). The index comes once daffyne publishes.
 diary = ["daffyne>=0.1.0"]
 dev = [
     "pytest>=8.0",
