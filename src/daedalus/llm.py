@@ -162,10 +162,10 @@ def sampling_kwargs(
     packages/ai/src/api/simple-options.ts). Unset fields are not sent, so nothing set
     means {} and the request is byte-for-byte what it was before sampling existed.
 
-    Claude routes refuse it: the Claude API rejects temperature, top_p and top_k on
-    current models (and with extended thinking on older ones), so a bundle setting
-    them would fail on every call. Refusing at load says so once, where it can be
-    fixed, instead of 400s at run time."""
+    Claude routes refuse it: daedalus refuses sampling on any Claude route (by the
+    route's prefix), because recent Claude models reject these parameters, and it
+    does not try to tell model generations apart. Refusing at load says so once,
+    where it can be fixed, instead of 400s at run time."""
     merged: dict = {}
     for spec in (sampling, (by_thinking or {}).get(thinking.mode) if thinking else None):
         if spec is not None:
@@ -176,9 +176,9 @@ def sampling_kwargs(
         from daedalus.bundle import BundleError
 
         raise BundleError(
-            f"model.sampling sets {', '.join(sorted(merged))} for {model}, and the Claude "
-            "API rejects temperature, top_p and top_k on current models (and with "
-            "extended thinking on older ones); remove model.sampling for Claude routes"
+            f"model.sampling sets {', '.join(sorted(merged))} for {model}; daedalus "
+            "refuses sampling on any Claude route, because recent Claude models reject "
+            "these parameters; remove model.sampling for Claude routes"
         )
     kwargs = {k: merged[k] for k in _TOP_LEVEL_SAMPLING if k in merged}
     body = {k: merged[k] for k in _BODY_SAMPLING if k in merged}

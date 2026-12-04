@@ -223,9 +223,9 @@ be started with its tool-call parser enabled; see vLLM's tool-calling docs for t
   coding and thinking off `{temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty:
   1.5}`. `top_k`, `min_p` and `repetition_penalty` ride in the request body
   (`extra_body`), which vLLM, llama.cpp, SGLang and OpenRouter read. Claude routes refuse
-  any sampling at load, because the Claude API rejects temperature, top_p and top_k on
-  current models (and with extended thinking on older ones). A tiers entry may carry both
-  blocks; the bundle's own block wins. A `claude-code` tier entry may not carry them.
+  any sampling at load, because recent Claude models reject these parameters; daedalus
+  does not try to tell model generations apart. A tiers entry may carry both blocks; the
+  bundle's own block wins. A `claude-code` tier entry may not carry them.
 - **`tools.max_steps`** (unset: no count of steps), **`tools.context_tokens`**,
   **`tools.max_repeats`** (default 5): when the loop counts as exhausted before its time
   is up. A model that makes the same call with the same arguments `max_repeats` times in
