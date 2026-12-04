@@ -265,3 +265,76 @@ async def test_the_step_that_ran_out_of_time_is_not_compacted(tmp_path):
     wrap_up = llm.calls[-1]
     assert llm.tools_seen[-1] is None
     assert [m["content"] for m in tool_messages(wrap_up)][:2] == [BIG, BIG]
+
+
+def test_a_non_scalar_offset_is_not_a_read_key():
+    # A malformed call (files.read refuses it) must not crash compaction later.
+    messages = [
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "p", "type": "function",
+            "function": {"name": "files__read",
+                         "arguments": '{"path": "/big", "offset": 1, "limit": 5}'}}]},
+        {"role": "tool", "tool_call_id": "p", "content": BIG},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "q", "type": "function",
+            "function": {"name": "files__read", "arguments": '{"path": "/big", "offset": [1]}'}}]},
+        {"role": "tool", "tool_call_id": "q", "content": BIG},
+        *_history(("d", "exec__run", "", "ok"))[1:],
+    ]
+    count, _ = compact_tool_results(messages, keep_recent=1, min_chars=100)
+    assert count == 2
+    assert "later read" not in _content(messages, "p")
+
+
+class WholeReadRefusedTools:
+    """files.read answers a part, and refuses a whole-file read, as files.read does
+    for a file over max_bytes."""
+
+    async def tools(self):
+        return [READ_SPEC]
+
+    async def call(self, name, payload):
+        if payload.get("offset") is None and payload.get("limit") is None:
+            raise ValueError("'/big' exceeds the 200000-byte read limit")
+        return BIG
+
+
+async def test_a_later_read_that_failed_does_not_make_an_earlier_one_stale(tmp_path):
+    def read(i, arguments, input_tokens=10):
+        return LLMResponse(text="", tool_calls=[
+            ToolCall(id=f"c{i}", name="files__read", arguments=arguments)],
+            input_tokens=input_tokens)
+    llm = SnapshotLLM(
+        read(1, {"path": "/big", "offset": 1, "limit": 200}),
+        read(2, {"path": "/big"}),                       # refused
+        read(3, {"path": "/other", "offset": 1, "limit": 5}, input_tokens=50000),
+        "done",
+    )
+    agent = make_agent(
+        tmp_path, allow=["files.read"], llm=llm, tools=WholeReadRefusedTools(),
+        tools_extra="  compact:\n    at_tokens: 40000\n    keep_recent: 1\n",
+    )
+    await agent.handle_task(Task.from_text("go"))
+    first = next(m["content"] for m in tool_messages(llm.calls[-1])
+                 if m["tool_call_id"] == "c1")
+    assert first.startswith("[earlier result removed")   # stubbed as an old result
+    assert "later read" not in first                     # but never called replaced
+
+
+async def test_a_malformed_offset_in_the_history_does_not_crash_compaction(tmp_path):
+    def read(i, arguments, input_tokens=10):
+        return LLMResponse(text="", tool_calls=[
+            ToolCall(id=f"c{i}", name="files__read", arguments=arguments)],
+            input_tokens=input_tokens)
+    llm = SnapshotLLM(
+        read(1, {"path": "/big", "offset": [1]}),
+        read(2, {"path": "/big", "offset": 1, "limit": 5}),
+        read(3, {"path": "/big", "offset": [1]}, input_tokens=50000),
+        "done",
+    )
+    agent = make_agent(
+        tmp_path, allow=["files.read"], llm=llm,
+        tools=FakeTools([READ_SPEC], {"files.read": BIG}),
+        tools_extra="  compact:\n    at_tokens: 40000\n    keep_recent: 1\n",
+    )
+    task = await agent.handle_task(Task.from_text("go"))
+    assert task.agent_text() == "done"

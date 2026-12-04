@@ -264,19 +264,32 @@ def _read_key(name: str, arguments: str):
     if not (isinstance(path, str) and path):
         return None
     offset, limit = args.get("offset"), args.get("limit")
+    # Only scalars make a part: a list or object here (a malformed call, which
+    # files.read refuses) is not a read of anything, and would not hash.
+    if not all(v is None or isinstance(v, (int, str)) for v in (offset, limit)):
+        return None
     part = None if offset is None and limit is None else (offset, limit)
     return (name, path), part
 
 
 def compact_tool_results(
-    messages: list[dict], *, keep_recent: int, min_chars: int, target_chars: int | None = None
+    messages: list[dict],
+    *,
+    keep_recent: int,
+    min_chars: int,
+    target_chars: int | None = None,
+    succeeded: set | None = None,
 ) -> tuple:
     """Stub old tool results (tools.compact) until target_chars are removed.
 
     Candidates are the tool results older than the newest keep_recent, longer than
-    min_chars, text, and not already stubbed. Stale file views go first: a read of a
-    file that is read again later is the version the model should not rely on. Then
-    the rest, oldest first. With target_chars None every candidate is stubbed.
+    min_chars, text, and not already stubbed. Stale file views go first: a read is
+    stale when a later read of the same file that succeeded takes the whole file or
+    the same part (offset, limit); two different parts of one file are both kept.
+    `succeeded` holds the ids of the tool calls that returned a result (outcome ok
+    or empty); a later read that failed (refused, too large, gone) covers nothing.
+    None counts every call as succeeded. Then the rest, oldest first. With
+    target_chars None every candidate is stubbed.
 
     Each stub keeps its message slot and tool_call_id, names the call and its size so
     the model can make it again, and carries up to 12 error-looking lines from the
@@ -292,7 +305,8 @@ def compact_tool_results(
             calls[call.get("id")] = entry
             order.append((call.get("id"), _read_key(*entry)))
     # Walk newest first: per file, the parts read later and whether a later read took
-    # the whole file. An earlier read is stale when one of those covers it.
+    # the whole file. An earlier read is stale when one of those covers it. Only a
+    # later read that succeeded covers anything.
     later: dict = {}
     stale = set()
     for call_id, key in reversed(order):
@@ -302,6 +316,8 @@ def compact_tool_results(
         whole, parts = later.setdefault(file, [False, set()])
         if whole or part in parts:
             stale.add(call_id)
+        if succeeded is not None and call_id not in succeeded:
+            continue
         if part is None:
             later[file][0] = True
         else:
@@ -424,6 +440,9 @@ class LiteLLMEngine:
         context_limit = spec.tools.context_tokens
         max_repeats = spec.tools.max_repeats
         last_key, streak, repeated = None, 0, ""
+        # Ids of the tool calls that returned a result this run (tools.compact: only a
+        # read that succeeded makes an earlier read of the same file stale).
+        succeeded: set[str] = set()
         exhausted = "steps"
         # Time is the bound every task has (task_timeout). With a wrap-up to give,
         # the loop lands before the Agent's deadline: past `land_at` it takes no new
@@ -601,6 +620,8 @@ class LiteLLMEngine:
                 # How the call ended, from the code path (#268). Read before the
                 # repeat note: a str `+` drops it.
                 outcome = getattr(result, "outcome", None) if name is not None else "error"
+                if outcome in ("ok", "empty"):
+                    succeeded.add(call.id)  # tools.compact: only these cover a read
                 if max_repeats and 1 < n < max_repeats:
                     result += _REPEAT_NOTE
                 emit("tool_result", name=canonical, content=result,
@@ -632,6 +653,7 @@ class LiteLLMEngine:
                     keep_recent=compact.keep_recent,
                     min_chars=compact.min_chars,
                     target_chars=over * _CHARS_PER_TOKEN,
+                    succeeded=succeeded,
                 )
                 if count:
                     emit(

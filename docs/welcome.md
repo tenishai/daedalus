@@ -233,11 +233,11 @@ be started with its tool-call parser enabled; see vLLM's tool-calling docs for t
   `target_ratio` default 0.5, litellm engine only): once a prompt reaches `at_tokens`,
   older tool results are replaced by a one-line stub naming the call until the prompt is
   estimated under `target_ratio` of `at_tokens`, so a long task stays under
-  `context_tokens`. Stale file views (a file, or the same part of it, read again later) go
-  first, then the oldest results, and a stub keeps up to 12 error-looking lines of what it
-  replaced. Cost: the model has to repeat a call to see a stubbed result again, and the
-  prompt cache breaks once at each compaction. Absent, every result is resent on every
-  call.
+  `context_tokens`. Stale file views (a file, or the same part of it, read again later and
+  successfully) go first, then the oldest results, and a stub keeps up to 12 error-looking
+  lines of what it replaced. Cost: the model has to repeat a call to see a stubbed result
+  again, and the prompt cache breaks once at each compaction. Absent, every result is
+  resent on every call.
 - **`model.budget.per_task_tokens`**: a token budget per task (litellm engine only).
 
 Both timeouts must be positive; a bundle can raise them, not turn them off.
