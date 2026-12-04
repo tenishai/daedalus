@@ -1,6 +1,6 @@
 #!/bin/sh
-# Runtime entrypoint. Three things the image used to leave to each agent's own Dockerfile
-# happen here, so an agent image is the runtime and nothing else:
+# Runtime entrypoint. Four steps run here, so an agent image is the runtime and nothing
+# else (steps 1, 3 and 4 used to be left to each agent's own Dockerfile):
 #
 #   1. The bundle: with BUNDLE_ARTIFACT set it is pulled from the registry at start
 #      (bundle_pull.py); otherwise the image's own /bundle (or $1) is used, as before.
