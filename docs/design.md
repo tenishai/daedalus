@@ -382,8 +382,8 @@ What a bundle author needs to know about `claude-code`:
   sure it can't run.
 - **Not honoured:** checkpoints and resume, `tools.on_exhausted`, `tools.on_truncated`,
   `tools.context_tokens`, `tools.max_repeats`, `tools.retry_malformed`, `tools.compact`
-  (Claude Code compacts on its own), `model.thinking` and `model.sampling` (Claude Code
-  chooses its own). `tools.max_steps`, when set, becomes Claude Code's turn limit.
+  (Claude Code compacts on its own), `model.thinking`, `model.sampling` and
+  `model.sampling_by_thinking` (Claude Code chooses its own). `tools.max_steps`, when set, becomes Claude Code's turn limit.
   `task_timeout` ends the run with no partial answer.
 - **`model.budget.per_task_tokens` is refused at load**, because a token budget can't
   stop a loop Claude Code runs itself.
