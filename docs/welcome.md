@@ -169,6 +169,12 @@ and gateway issue-tracker tools; it needs those two blocks on.
   one or the other whenever more than one agent shares a host. Reach for it when: the
   agent should remember across conversations, or kobo will teach it. Needs the `techne`
   extra.
+- **`memory.recall_sources`** (with `memory.personal: techne`): names of installed techne
+  recall sources the agent may also consult, e.g. `[daffyne]` for a transcript diary
+  mounted beside `techne.db`. They are added to techne's `recall.allowed_sources` in
+  memory at every load; nothing is written to the volume. Recalled rows keep their date
+  and `file:line` anchor. Reach for it when: the agent should answer from the operator's
+  own past sessions. Needs the `diary` extra; `daedalus guide diary` walks through it.
 - **`memory.revision: operator`** (opt-in): a background pass where the agent's model
   judges techne's contradiction candidates. A correction the operator taught is promoted;
   one a colleague asserted is promoted only at two agrees (the asserter counts as one, and
@@ -272,6 +278,7 @@ Both timeouts must be positive; a bundle can raise them, not turn them off.
 | `slack` | the slack transport | The agent lives in Slack. |
 | `aws` | the `cloudtrail` sidecar (boto3) | The agent queries CloudTrail Lake, with a role it assumes itself or a credential leased from the room's permission service (`bab_url`). |
 | `techne` | `memory.personal: techne` | The agent should remember. |
+| `diary` | `memory.recall_sources: [daffyne]` (daffyne; for now from a sibling `../daffyne` checkout) | The agent should recall the operator's own sessions. |
 
 `claude-code` runs on mcp 1.x or 2.x, whichever the Agent SDK and the rest of the environment
 settle on, so it can share a venv with kobo, which pins `mcp>=1.15,<2`. Through 0.7.0 it required
