@@ -381,7 +381,7 @@ What a bundle author needs to know about `claude-code`:
   never reach our gates. Leaving a built-in out of `builtin_tools` is the only way to be
   sure it can't run.
 - **Not honoured:** checkpoints and resume, `tools.on_exhausted`, `tools.on_truncated`,
-  `tools.context_tokens` and `tools.max_repeats`. `tools.max_steps`, when set, becomes Claude Code's turn limit.
+  `tools.context_tokens`, `tools.max_repeats` and `tools.retry_malformed`. `tools.max_steps`, when set, becomes Claude Code's turn limit.
   `task_timeout` ends the run with no partial answer.
 - **`model.budget.per_task_tokens` is refused at load**, because a token budget can't
   stop a loop Claude Code runs itself.
