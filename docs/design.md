@@ -381,9 +381,14 @@ What a bundle author needs to know about `claude-code`:
   never reach our gates. Leaving a built-in out of `builtin_tools` is the only way to be
   sure it can't run.
 - **Not honoured:** checkpoints and resume, `tools.on_exhausted`, `tools.on_truncated`,
-  `tools.context_tokens`, `tools.max_repeats`, `tools.retry_malformed` and `tools.compact`
-  (Claude Code compacts on its own). `tools.max_steps`, when set, becomes Claude Code's
-  turn limit. `task_timeout` ends the run with no partial answer.
+  `tools.context_tokens`, `tools.max_repeats`, `tools.retry_malformed`, `tools.compact`
+  (Claude Code compacts on its own) and `model.thinking` (Claude Code chooses its own).
+  `tools.max_steps`, when set, becomes Claude Code's turn limit. `task_timeout` ends the
+  run with no partial answer.
+- **`model.sampling` and `model.sampling_by_thinking` are refused at load on a Claude
+  `model.id`**, as under litellm, because recent Claude models reject these parameters.
+  On any other `model.id` they are ignored. A claude-code tier in `tiers.yaml` that sets
+  `sampling` or `sampling_by_thinking` is refused at load whatever its `id`.
 - **`model.budget.per_task_tokens` is refused at load**, because a token budget can't
   stop a loop Claude Code runs itself.
 
