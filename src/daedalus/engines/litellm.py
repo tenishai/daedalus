@@ -226,6 +226,139 @@ def _to_openai(spec: dict) -> dict:
     }
 
 
+_STUB_PREFIX = "[earlier result removed to save context: "
+
+
+# Lines worth keeping when a result is stubbed: the one line that mattered in a long
+# build or test log (architect pattern b1df1649ab83d416). Broad on purpose, capped below.
+_ERROR_LINE = re.compile(
+    r"error|fail|exception|traceback|panic|fatal|denied|refused|timed out|assert"
+    r"|segfault|undefined reference|cannot find|not found|warning",
+    re.I,
+)
+_ERROR_LINES_MAX, _ERROR_LINE_CHARS = 12, 300
+#: Rough characters per token, for the stop-when-under-target check. The prompt's real
+#: size comes back on the next call's usage; this only decides when to stop stubbing.
+_CHARS_PER_TOKEN = 4
+
+
+def _error_lines(content: str) -> list[str]:
+    kept = [line.strip()[:_ERROR_LINE_CHARS] for line in content.splitlines()
+            if _ERROR_LINE.search(line)]
+    return kept[:_ERROR_LINES_MAX]
+
+
+def _read_key(name: str, arguments: str):
+    """((tool, path), part) for a call that reads a file, else None. `part` is None for
+    a whole-file read and (offset, limit) for a read of part of it (files.read takes
+    both). An earlier read is a stale view (architect pattern 0486f0e9971c61be) only
+    when a later read of the same file covers it: a whole-file read, or the same part.
+    Lines 1-200 then 201-400 of one file are two parts, and neither replaces the other."""
+    if not name.endswith("read"):
+        return None
+    try:
+        args = json.loads(arguments or "{}")
+        path = args.get("path")
+    except (ValueError, AttributeError):
+        return None
+    if not (isinstance(path, str) and path):
+        return None
+    offset, limit = args.get("offset"), args.get("limit")
+    # Only scalars make a part: a list or object here (a malformed call, which
+    # files.read refuses) is not a read of anything, and would not hash.
+    if not all(v is None or isinstance(v, (int, str)) for v in (offset, limit)):
+        return None
+    part = None if offset is None and limit is None else (offset, limit)
+    return (name, path), part
+
+
+def compact_tool_results(
+    messages: list[dict],
+    *,
+    keep_recent: int,
+    min_chars: int,
+    target_chars: int | None = None,
+    succeeded: set | None = None,
+) -> tuple:
+    """Stub old tool results (tools.compact) until target_chars are removed.
+
+    Candidates are the tool results older than the newest keep_recent, longer than
+    min_chars, text, and not already stubbed. Stale file views go first: a read is
+    stale when a later read of the same file that succeeded takes the whole file or
+    the same part (offset, limit); two different parts of one file are both kept.
+    `succeeded` holds the ids of the tool calls that returned a result (outcome ok
+    or empty); a later read that failed (refused, too large, gone) covers nothing.
+    None counts every call as succeeded. Then the rest, oldest first. With
+    target_chars None every candidate is stubbed.
+
+    Each stub keeps its message slot and tool_call_id, names the call and its size so
+    the model can make it again, and carries up to 12 error-looking lines from the
+    result, so a failing test's message outlives its log. A stubbed message is
+    replaced, not edited, so anything else holding the old dict sees no change.
+    Returns (count, chars removed).
+    """
+    calls, order = {}, []
+    for message in messages:
+        for call in message.get("tool_calls") or ():
+            function = call.get("function", {})
+            entry = (function.get("name", "?"), function.get("arguments", ""))
+            calls[call.get("id")] = entry
+            order.append((call.get("id"), _read_key(*entry)))
+    # Walk newest first: per file, the parts read later and whether a later read took
+    # the whole file. An earlier read is stale when one of those covers it. Only a
+    # later read that succeeded covers anything.
+    later: dict = {}
+    stale = set()
+    for call_id, key in reversed(order):
+        if key is None:
+            continue
+        file, part = key
+        whole, parts = later.setdefault(file, [False, set()])
+        if whole or part in parts:
+            stale.add(call_id)
+        if succeeded is not None and call_id not in succeeded:
+            continue
+        if part is None:
+            later[file][0] = True
+        else:
+            parts.add(part)
+
+    tool_slots = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+    candidates = []
+    for i in tool_slots[: max(len(tool_slots) - keep_recent, 0)]:
+        content = messages[i].get("content")
+        if not isinstance(content, str) or len(content) <= min_chars:
+            continue
+        if content.startswith(_STUB_PREFIX):
+            continue
+        candidates.append(i)
+    candidates.sort(key=lambda i: (messages[i].get("tool_call_id") not in stale, i))
+
+    count = removed = 0
+    for i in candidates:
+        if target_chars is not None and removed >= target_chars:
+            break
+        content = messages[i]["content"]
+        call_id = messages[i].get("tool_call_id")
+        name, arguments = calls.get(call_id, ("?", ""))
+        if len(arguments) > 200:
+            arguments = arguments[:200] + "..."
+        why = " (a later read of the same file replaced it)" if call_id in stale else ""
+        stub = (
+            f"{_STUB_PREFIX}{name} {arguments} returned {len(content)} characters{why}. "
+            "Make the call again if you still need them.]"
+        )
+        errors = _error_lines(content)
+        if errors:
+            stub += "\nError-looking lines it contained:\n" + "\n".join(errors)
+        if len(stub) >= len(content):
+            continue  # a stub this long would save nothing; keep the result whole
+        messages[i] = {**messages[i], "content": stub}
+        count += 1
+        removed += len(content) - len(stub)
+    return count, removed
+
+
 def _assistant_message(text: str, tool_calls: list[ToolCall]) -> dict:
     return {
         "role": "assistant",
@@ -307,6 +440,9 @@ class LiteLLMEngine:
         context_limit = spec.tools.context_tokens
         max_repeats = spec.tools.max_repeats
         last_key, streak, repeated = None, 0, ""
+        # Ids of the tool calls that returned a result this run (tools.compact: only a
+        # read that succeeded makes an earlier read of the same file stale).
+        succeeded: set[str] = set()
         exhausted = "steps"
         # Time is the bound every task has (task_timeout). With a wrap-up to give,
         # the loop lands before the Agent's deadline: past `land_at` it takes no new
@@ -484,6 +620,8 @@ class LiteLLMEngine:
                 # How the call ended, from the code path (#268). Read before the
                 # repeat note: a str `+` drops it.
                 outcome = getattr(result, "outcome", None) if name is not None else "error"
+                if outcome in ("ok", "empty"):
+                    succeeded.add(call.id)  # tools.compact: only these cover a read
                 if max_repeats and 1 < n < max_repeats:
                     result += _REPEAT_NOTE
                 emit("tool_result", name=canonical, content=result,
@@ -494,6 +632,36 @@ class LiteLLMEngine:
                 )
             if exhausted == "time":
                 break
+            # tools.compact: once this prompt reached at_tokens, stub the old results
+            # before the next call sends them all again. Unset = never. Past the time
+            # check above, so the step that ran out of time is not compacted: the
+            # wrap-up sees its results, and everything an earlier compaction left whole.
+            compact = spec.tools.compact
+            if (
+                compact is not None
+                and response.input_tokens is not None
+                and response.input_tokens >= compact.at_tokens
+            ):
+                # Stop stubbing once the prompt is estimated back under target_ratio
+                # of at_tokens, so a compaction removes a block at once and then lets
+                # the prompt grow again: the cache prefix changes once per compaction,
+                # not every step (architect pattern a11f2890707d55bb).
+                target_tokens = int(compact.at_tokens * compact.target_ratio)
+                over = max(response.input_tokens - target_tokens, 0)
+                count, removed = compact_tool_results(
+                    messages,
+                    keep_recent=compact.keep_recent,
+                    min_chars=compact.min_chars,
+                    target_chars=over * _CHARS_PER_TOKEN,
+                    succeeded=succeeded,
+                )
+                if count:
+                    emit(
+                        "compact",
+                        input_tokens=response.input_tokens,
+                        results=count,
+                        chars_removed=removed,
+                    )
 
         emit("loop_limit", reason=exhausted)
         detail = (
