@@ -1,8 +1,8 @@
 ---
 card: arch-card:daedalus-a2a-wire
-updated: 2026-12-02
-anchor: src/daedalus/transports/a2a.py sha=71a957d190e0f4f7e16d9a1bc81b797ed51490dc
-anchor: src/daedalus/task.py sha=83fa95554ac16e3818ce84a3fdf2a5e65fd720fe
+updated: 2026-12-06
+anchor: src/daedalus/transports/a2a.py sha=f9d19415e12b31c8bdf1004999c1019b205be07b
+anchor: src/daedalus/task.py sha=35c3de12cbee56ea96c156a551114499362b8929
 anchor: src/daedalus/memory/teach.py sha=2422c4be556eedd59f5f0f0aa9ec46f08dfe5d63
 ---
 # a2a-wire — the agent as a callable peer (cabal, kobo)
@@ -15,7 +15,7 @@ INVARIANTS:
 - metadata["_verified_sub"] is transport-owned: any wire value is popped unconditionally; set only from verified JWT claims. teach_authorized (memory/teach.py) trusts it and is the ONLY control over operator lanes. No verifier configured → no sub → every operator lane refused.
 - teach_authorized is an ALLOWLIST (#195, closing #47): the a2a transport's `auth.operator_subs` (unioned across a2a blocks; an entry ending in `*` is a prefix; `*` alone and bare `operator` are refused at load), default `operator:*` and `service:kobo`. Why those two: kobo relays the lanes through cabal with `CABAL_OPERATOR_TOKEN`, minted as `service:kobo` per kobo docs/operating.md and the stack's dogfood manifest, and cabal's re-mint copies the caller's sub verbatim (cabal routes/_dispatch_auth.py); a human operator is `operator:<id>` (cabal routes/auth.py bootstrap). No scope claim is checked: the re-mint sets scope to ["dispatch"] for every caller. `<lane>_allowed`/`<lane>_refused` carry the sub. Keep the event names: trace consumers match them; cli.py _OPERATOR_GATE_EVENTS matches them by exact name (#49). The set holds teach, knowledge and tool, so `run -v` renders those three; learnings and guardrails emit gate events that `-v` does not render yet.
 - The tool lane writes Python the next boot runs as the agent; memory/tooling.py is a lint, not a sandbox (#195).
-- Reason codes (ReasonCode: 700 human input, 701 policy, 702 budget, 703 tool blocked, 704 escalation) are written to BOTH metadata daedalus_reason_code and cabal_reason_code, so cabal reads them untranslated. Machines key on state + code, never on reply text.
+- Reason codes (ReasonCode: 700 human input, 701 policy, 702 budget, 703 tool blocked, 704 escalation) are written to BOTH metadata daedalus_reason_code and cabal_reason_code, so cabal reads them untranslated. Machines key on state + code, never on reply text. 700 is what an agent's `ask.person` call ends its turn with (state `input-required`, the question as the reply, #312); an answer is a message/send on the same taskId, and Task.resume_with drops the last turn's reason code so the continuation does not report it again.
 - Metadata rides through verbatim (cabal_trace_id etc. must come back).
 - Three inbound metadata keys change behaviour. `daedalus_recall` (task.RECALL_KEY) replaces the prompt as the memory-recall query when it is a non-blank string. `cabal_delegation_depth` (tools/colleagues.py DEPTH_KEY) ≥ 1 means another agent asked: Agent._run_engine then offers only `knowledge_only` providers' tools (skills.load), withholds colleagues.ask_colleague and every credentialed tool, adds a note to the prompt, and the cloudtrail/github/liminal lanes refuse on-demand credentials for the task (#149, kobo#310). An unreadable depth reads as 0. `daedalus_asked_by` (ASKED_BY_KEY), stamped by the asking daedalus agent on its outbound ask (cabal copies metadata verbatim and stamps no caller name), names the asker in that note and refusal; it is bounded to 64 chars and used only for wording, never as an identity.
 - Error bodies are readable JSON (400/401/404/409/422/500; 404 and 409 from the cancel route too): cabal wraps >=400 text into DispatchError, so it is what its operator sees. JSON-RPC errors use -32700/-32601/-32602/-32000, never HTTP 500.

@@ -1,7 +1,7 @@
 ---
 card: arch-card:daedalus-approvals
-updated: 2026-12-03
-anchor: src/daedalus/agent.py sha=98be76c9043871052645475b1dff0000a34b6049
+updated: 2026-12-06
+anchor: src/daedalus/agent.py sha=4f715ea4ad09b98f1b3474764c05fc8f348910d7
 anchor: src/daedalus/enforcement.py sha=9202b30b154038975678d6766418e076634744ad
 ---
 # approvals — what a model may call, and what a reply may say
@@ -28,6 +28,7 @@ INVARIANTS:
 - No hot reload: a hook delivered over the tool lane is inert until the next boot.
 - The tool lane is a code-deploy path (#195): the next boot imports an overlay file and runs its module-level code as the agent, with its env and volumes. memory/tooling.py's checks are a lint (an `__import__("os")` file passes); the operator allowlist (teach_authorized, see a2a-wire) is the only control.
 - The `## Rules` block is guidance in the prompt, not a control: nothing checks a reply or a call against it. What must never happen belongs in tier 1 (no tool), tier 2 (a gate) or a law hook. The block is cut from the bottom at 4,000 characters and says how many rules it left out, so a cut list never reads as complete. Its one-line intro (guardrails._INTRO) also says a person's Slack message starts with that `(From Name <email>, in #channel.)` line and that a rule may end with lists, `(These people: ...)`, `(These emoji: ...)`, `(These channels: ...)` or `(These repositories: ...)`, about exactly what they name: people by the email in that line, channels by the channel in it, emoji by the reaction that woke the agent, repositories by the ones its tools act on. The room writes rules that name things that way. Still guidance; the label is as good as users.info and conversations.info, and a2a turns (the room's chat, colleagues) carry none.
+- `ask.person` (tools/ask.py, #312) is tier 1 only: it must be in tools.allow, but both engines end the turn on it before call_tool, so a tier-2 gate matching it is never consulted (asking a person runs nothing). It ends the task INPUT_REQUIRED with reason 700.
 - `approvals.ceiling.exec: true` is the bundle's consent to the exec builtin; without it tools.builtin.exec is a BundleError at load. `ceiling.write`, `ceiling.hosts` and `escalation` beyond Slack routing are parsed but unenforced; do not describe them as controls.
 CONSUMERS: agent.py (all call sites); engines via EngineTurn.call_tool/approve/withheld; transports/slack.py (SlackReactionApprover, escalation reply formatting); cli.py (CliApprover); A2A card gets `enforcement` stamp (Enforcement.card_stamp: version, hooks, locked) in Agent.transports. kobo writes the hook files; its upload lint is ported into memory/tooling.py (a lint, not a sandbox).
 API: Enforcement.load(tools_dir, overlay_dir), .locked, .active, .run_pre_task → PreTaskResult(blocked, notices, detail), .run_post_draft(draft, record=None) → PostDraftResult(blocked, text, detail), .card_stamp(). Tests: tests/test_enforcement.py, test_agent_enforcement.py, test_agent_tools.py, test_agent_guardrails.py, test_run_record.py.
