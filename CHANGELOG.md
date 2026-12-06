@@ -74,6 +74,16 @@ Issue and pull request numbers all refer to this repository, written in full.
   nothing set it, so an operator ships an index as two files beside `techne.db`. The guide
   `daedalus guide diary` says how to seed a specialist from one.
 
+### Fixed
+
+- **The runtime image is 39% smaller (901 MB → 548 MB compressed on arm64, 903 → 550 MB
+  unpacked), with the same 115 packages inside.** The Dockerfile copied the build stage's
+  wheels into their own layer and removed them in a later one, so every pull still moved all
+  339 MB of them; the wheels are now bind-mounted from the build stage for the one `pip
+  install` and never become a layer. litestream's tarball likewise rode along beside the
+  binary it had already been unpacked into; it is now fetched and unpacked in the build stage
+  and only the binary is copied over (the `litestream version` build proof stays).
+
 ## [0.11.1] — 2026-12-02
 
 ### Fixed

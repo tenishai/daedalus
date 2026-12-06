@@ -55,6 +55,15 @@ FROM python:3.12-slim AS build
 ARG EXTRA_INDEX_URL=""
 ARG AR_TOKEN=""
 ARG DIARY=""
+# No default: BuildKit fills TARGETARCH from --platform only when the ARG is declared bare.
+# With `=amd64` the docker-container driver (what CI's setup-buildx uses) kept the default
+# and the arm64 image shipped an amd64 litestream (release.yml's first dry run, 2026-11-28).
+ARG TARGETARCH
+# litestream, for the agents whose memory is replicated to object storage (the entrypoint
+# runs it when MEMORY_REPLICA_BUCKET is set). Fetched and unpacked here so the final image
+# carries the one binary and not the tarball beside it.
+ADD https://github.com/benbjohnson/litestream/releases/download/v0.3.13/litestream-v0.3.13-linux-${TARGETARCH}.tar.gz /tmp/litestream.tar.gz
+RUN tar -C /usr/local/bin -xzf /tmp/litestream.tar.gz litestream
 
 COPY --from=techne / /src/techne
 COPY --from=liminal / /src/liminal
@@ -74,10 +83,6 @@ RUN if [ -f /src/techne/pyproject.toml ]; then TECHNE="tenish-techne[vectors] @ 
  && PIP_EXTRA_INDEX_URL="$EXTRA_INDEX_URL" pip wheel --wheel-dir /wheels "$TECHNE" "$LIMINAL" "/src/daedalus[a2a,slack,aws,claude-code]" "google-cloud-aiplatform>=1.38" ${DAFFYNE:+"$DAFFYNE"}
 
 FROM python:3.12-slim
-# No default: BuildKit fills TARGETARCH from --platform only when the ARG is declared bare.
-# With `=amd64` the docker-container driver (what CI's setup-buildx uses) kept the default
-# and the arm64 image shipped an amd64 litestream (release.yml's first dry run, 2026-11-28).
-ARG TARGETARCH
 
 RUN useradd --uid 10001 --create-home agent
 # tini as PID 1 reaps orphans: exec.run's process-group kill can leave grandchildren
@@ -88,17 +93,17 @@ RUN useradd --uid 10001 --create-home agent
 ARG APT_REFRESH=""
 RUN apt-get update && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends tini && rm -rf /var/lib/apt/lists/*
-# litestream, for the agents whose memory is replicated to object storage (the entrypoint
-# runs it when MEMORY_REPLICA_BUCKET is set). It used to be added by each agent's own
-# Dockerfile; here once, so an agent image is the runtime and nothing else.
-ADD https://github.com/benbjohnson/litestream/releases/download/v0.3.13/litestream-v0.3.13-linux-${TARGETARCH}.tar.gz /tmp/litestream.tar.gz
-RUN tar -C /usr/local/bin -xzf /tmp/litestream.tar.gz litestream && rm /tmp/litestream.tar.gz \
- && litestream version   # build proof: a binary for the wrong architecture fails here, not in a pod
+# litestream used to be added by each agent's own Dockerfile; here once, so an agent image
+# is the runtime and nothing else. The build stage fetched it (see above).
+COPY --from=build /usr/local/bin/litestream /usr/local/bin/litestream
+RUN litestream version   # build proof: a binary for the wrong architecture fails here, not in a pod
 
-COPY --from=build /wheels /wheels
-RUN pip install --no-cache-dir --no-index --find-links=/wheels "tenish-daedalus[a2a,slack,aws,claude-code]" "tenish-techne[vectors]" tenish-liminal google-cloud-aiplatform \
- && if ls /wheels/daffyne-*.whl >/dev/null 2>&1; then pip install --no-cache-dir --no-index --find-links=/wheels daffyne && python -c "import daffyne.techne_source"; fi \
- && rm -rf /wheels
+# The wheels are mounted from the build stage for this one step, never copied: a COPY would be
+# its own layer, and a later `rm -rf /wheels` leaves that layer in the image untouched (the
+# v0.11.1 image shipped 339 MB of wheels that way, a third of its size).
+RUN --mount=type=bind,from=build,source=/wheels,target=/wheels \
+    pip install --no-cache-dir --no-index --find-links=/wheels "tenish-daedalus[a2a,slack,aws,claude-code]" "tenish-techne[vectors]" tenish-liminal google-cloud-aiplatform \
+ && if ls /wheels/daffyne-*.whl >/dev/null 2>&1; then pip install --no-cache-dir --no-index --find-links=/wheels daffyne && python -c "import daffyne.techne_source"; fi
 # Build proof: a stale cached techne wheel once shipped an image whose
 # knowledge.py imported symbols its own database.py lacked -- every agent
 # crashlooped at seed time. Fail the BUILD, not the fleet.
