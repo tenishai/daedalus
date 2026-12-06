@@ -20,10 +20,12 @@ Issue and pull request numbers all refer to this repository, written in full.
   with `tools.builtin.ask: {}` and list `ask.person` in `tools.allow`. When an agent calls it
   with a question, the task ends `input-required` with reason 700 and the question as its
   reply; nothing runs after the call (on the litellm engine, none of that step's other calls
-  run; on the Claude Code engine the stream is closed at the call). The tool posts nothing
+  run; on the Claude Code engine our loop closes the SDK stream at the call and refuses the
+  turn's other tool calls from then on). The tool posts nothing
   itself: the transport delivers the reply as it delivers any other. Slack answers in the
   thread and copies 700 to the escalation route, and a person's next message in the thread, or
-  an answer on the same a2a `taskId`, continues the task with its history. A continuation now
+  an answer on the same a2a `taskId`, or the next line at the CLI prompt, continues the task
+  with its history. A continuation now
   drops the last turn's reason code, so a thread no longer carries a stale 700 (or 704) into
   its next turn; Slack marks a question with the check mark, not the cross; and an
   `input-required` conversation is journaled like a completed one, so the answer finds the

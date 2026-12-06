@@ -215,6 +215,34 @@ async def test_claude_code_nothing_else_starts_once_the_ask_is_seen(tmp_path):
     assert calls == []  # (the handlers' own refusal is the next test)
 
 
+async def test_claude_code_sibling_calls_in_the_ask_message_and_after_it_are_not_run_by_our_loop(
+    tmp_path,
+):
+    """What can be shown offline: our loop runs no tool call for the asking message's
+    siblings (before or after the ask) and reads nothing the stream yields afterwards,
+    so a later message carrying another call never reaches our events or tool path.
+    Whether the real SDK or Claude Code runs the siblings itself first is not shown here."""
+    events, calls = [], []
+    read_after = []
+
+    async def query(*, prompt, options):
+        yield _assistant(
+            _use("mcp__daedalus__files__read", path="/before"),
+            _use("mcp__daedalus__ask__person", question="Q?"),
+            _use("mcp__daedalus__files__read", path="/after"),
+        )
+        read_after.append(True)
+        yield _assistant(_use("mcp__daedalus__files__read", path="/later"))
+        yield _result(result="should not be the reply")
+
+    turn = _turn(tmp_path, tools=ASK_SPECS, events=events, calls=calls)
+    task = await ClaudeCodeEngine(ClaudeCodeSpec(), query=query).run(turn)
+    assert task.state is TaskState.INPUT_REQUIRED and task.agent_text() == "Q?"
+    assert calls == [] and read_after == []
+    names = [(n, a.get("name") or a.get("path")) for n, a in events if n == "tool_call"]
+    assert names == [("tool_call", ASK_TOOL)]  # only the ask is traced; no read of any path
+
+
 async def test_claude_code_a_blank_question_does_not_end_the_turn(tmp_path):
     async def query(*, prompt, options):
         yield _assistant(_use("mcp__daedalus__ask__person", question=" "))
@@ -350,4 +378,34 @@ async def test_a2a_an_answer_to_the_question_continues_the_same_task(tmp_path):
     assert "cabal_reason_code" not in second["metadata"]
     assert [m["parts"][0]["text"] for m in second["history"]] == [
         "deploy", "Prod or staging?", "staging", "Done: staging.",
+    ]
+
+
+async def test_cli_the_next_line_continues_the_question_and_drops_its_reason(monkeypatch):
+    """The CLI prompt continues a task through Task.resume_with, as Slack and a2a do: the
+    answer follows the question in the history and the question's 700 is not carried."""
+    from daedalus.transports import cli as cli_mod
+
+    lines = iter(["deploy", "prod", None])
+
+    async def to_thread(fn, *args):
+        return next(lines)
+
+    monkeypatch.setattr(cli_mod.asyncio, "to_thread", to_thread)
+    seen = []
+
+    class Handler:
+        async def handle_task(self, task):
+            seen.append((task.state, task.reason_code, [m.text for m in task.history]))
+            if len(seen) == 1:
+                return task.reply(
+                    "Which?", state=TaskState.INPUT_REQUIRED,
+                    reason=ReasonCode.HUMAN_INPUT_REQUIRED,
+                )
+            return task.reply("ok")
+
+    await cli_mod.CliTransport().serve(Handler())
+    assert seen == [
+        (TaskState.SUBMITTED, None, ["deploy"]),
+        (TaskState.SUBMITTED, None, ["deploy", "Which?", "prod"]),
     ]

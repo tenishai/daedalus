@@ -1,6 +1,6 @@
-"""ask_person: the reserved end-of-turn tool (issue #312).
+"""ask.person: the reserved end-of-turn tool (issue #312).
 
-An agent that needs a person's answer before it can go on calls `ask_person(question)`.
+An agent that needs a person's answer before it can go on calls `ask.person(question)`.
 The engine treats the call as the end of the turn: the task ends `input-required` with
 reason 700 (human input required) and the question as its reply, and nothing runs after
 the call. The tool posts nowhere itself. The transport that carried the task delivers the

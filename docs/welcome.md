@@ -113,6 +113,10 @@ Built-in groups, under `tools.builtin`, stack beside the provider:
   `commands` allowlist, a timeout and capped output. Loads only with
   `approvals.ceiling.exec: true`. Cost: the command runs as the agent's user and network
   egress is not controlled, so it is not a sandbox for untrusted code.
+- **`ask`**: `ask.person`, which ends the turn as a question to a person: the task ends
+  `input-required` (reason 700) with the question as its reply, and the person's answer
+  continues it. Offer it with `tools.builtin.ask: {}` and list `ask.person` in `tools.allow`.
+  Not offered for a colleague's task.
 
 Sidecar blocks also stack beside the provider when configured: `github` and `jira` (room
 brokers), `cloudtrail` (needs the `aws` extra), `slack_read`, and `liminal.url` when

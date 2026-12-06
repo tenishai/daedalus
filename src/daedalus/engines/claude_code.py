@@ -286,7 +286,8 @@ class ClaudeCodeEngine:
 
     @staticmethod
     async def _close(stream) -> None:
-        """Close the SDK's stream, which stops the Claude Code process behind it. A
+        """Close the SDK's stream, which is meant to stop the Claude Code process behind it
+        (not shown against the real SDK; see the PR's known gaps). A
         failure to close is not the turn's failure: the question is already the reply."""
         close = getattr(stream, "aclose", None)
         if close is None:
