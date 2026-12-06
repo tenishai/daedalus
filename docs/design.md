@@ -224,7 +224,7 @@ systems interoperate without translation:
 
 | Code | Meaning | Caller should |
 |---|---|---|
-| 700 | human input required (reserved; nothing emits it today) | prompt the operator |
+| 700 | human input required (an agent that called `ask.person` ends its turn with it, #312) | prompt the operator |
 | 701 | policy violation (ceiling/gate refused) | don't retry; surface |
 | 702 | budget exhausted | surface; maybe re-fund |
 | 703 | tool blocked (a law hook or a locked enforcement refused the call) | don't retry; surface |
@@ -571,9 +571,12 @@ FastAPI stays at the edge: nothing below a transport imports it.
 3. **Escalation** (tier 3): a task the runtime can't finish (a deadline, a
    down tool provider, an engine error) ends `failed` with reason 704 in its
    metadata, and the transport carries it to a human: Slack replies with the
-   escalation, cabal reads the reason code. Nothing parks a task: no code sets
-   `input-required`, and nothing emits 700 today, so an answer arrives as a
-   new message on the task, not as a resumption.
+   escalation, cabal reads the reason code. Nothing parks a task on its own: the
+   one way a task ends `input-required` is an agent calling the reserved
+   `ask.person` tool (`tools.builtin.ask`, #312), which ends the turn with reason
+   700 and the question as the reply. The answer arrives as a new message on the
+   same task (a Slack thread reply, an a2a `taskId`), which runs a normal turn
+   with the history.
 
 **Approver routing is process-wide, by design.** The approver is an agent
 collaborator, not a transport property: when a Slack transport is serving

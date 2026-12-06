@@ -1910,7 +1910,9 @@ class SlackTransport:
         # included) stays in history forever and every later turn re-sends
         # it, failing identically each time (thread bricked).
         history_len = len(task.history)
-        task.history.append(
+        # A thread whose last turn ended as a question to a person (700) is out of
+        # input-required from here: the person's message is this turn's input.
+        task.resume_with(
             Message(
                 role="user",
                 text=text,
@@ -1919,7 +1921,6 @@ class SlackTransport:
                 sender_label=label,
             )
         )
-        task.state = TaskState.SUBMITTED
 
         approver = getattr(handler, "approver", None)
         if isinstance(approver, SlackReactionApprover):
@@ -1989,7 +1990,11 @@ class SlackTransport:
         try:
             task = await handler.handle_task(task)
             self._remember_thread((channel, thread), task)
-            ok = task.state is TaskState.COMPLETED
+            # A question to a person (700) is the turn working, not failing.
+            ok = task.state is TaskState.COMPLETED or (
+                task.state is TaskState.INPUT_REQUIRED
+                and task.reason_code is ReasonCode.HUMAN_INPUT_REQUIRED
+            )
             reply = task.agent_text() or "(no reply)"
         except Exception as exc:
             del task.history[history_len:]

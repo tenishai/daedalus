@@ -16,6 +16,18 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ### Added
 
+- **`ask.person`, a tool that ends the turn as a question to a person** (issue #312). Offer it
+  with `tools.builtin.ask: {}` and list `ask.person` in `tools.allow`. When an agent calls it
+  with a question, the task ends `input-required` with reason 700 and the question as its
+  reply; nothing runs after the call (on the litellm engine, none of that step's other calls
+  run; on the Claude Code engine the stream is closed at the call). The tool posts nothing
+  itself: the transport delivers the reply as it delivers any other. Slack answers in the
+  thread and copies 700 to the escalation route, and a person's next message in the thread, or
+  an answer on the same a2a `taskId`, continues the task with its history. A continuation now
+  drops the last turn's reason code, so a thread no longer carries a stale 700 (or 704) into
+  its next turn; Slack marks a question with the check mark, not the cross; and an
+  `input-required` conversation is journaled like a completed one, so the answer finds the
+  question after a restart. A colleague's task does not get the tool.
 - **`tools.on_truncated`** (`reply`, `fail` or `continue`, default `reply`): what a reply
   cut off by `max_tokens` with no tool call becomes on the litellm engine. `reply` keeps
   today's behaviour; `fail` makes it a FAILED task with reason 702 so a caller can't take it

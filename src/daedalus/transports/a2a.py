@@ -404,8 +404,7 @@ def build_a2a_app(
                 task = visible(task_id, claims)
                 if task is None:
                     raise ParamsError(f"unknown taskId {task_id!r}")
-                task.history.append(Message(role="user", text=text))
-                task.state = TaskState.SUBMITTED
+                task.resume_with(Message(role="user", text=text))
                 stamp_verified_sub(task, claims)
             else:
                 task = Task.from_text(text, context_id=message.get("contextId"))

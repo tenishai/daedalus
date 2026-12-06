@@ -1,0 +1,353 @@
+"""ask.person (issue #312): a reserved tool that ends the turn input-required, reason 700,
+with the question as the reply. Each engine offers it and honours it, the tool posts
+nothing itself, and on Slack the person's next message continues the task with its
+history. No live model, Claude or Slack: scripted fakes throughout."""
+
+import pytest
+
+from daedalus.agent import Agent
+from daedalus.bundle import BundleError
+from daedalus.memory.journal import recent
+from daedalus.protocols import DenyAll, ToolCall
+from daedalus.task import CABAL_REASON_KEY, REASON_KEY, Message, ReasonCode, Task, TaskState
+from daedalus.tools.ask import ASK_TOOL, AskToolProvider
+from tests.fakes import FakeTools, ScriptedLLM
+from tests.test_agent_journal import FakeMemory
+from tests.test_agent_tools import READ_SPEC, make_agent, tool_turn
+from tests.test_transport_slack import CH, event, make
+
+ASK_CALL = lambda q="Which environment?", id="a": ToolCall(  # noqa: E731
+    id=id, name="ask__person", arguments={"question": q}
+)
+
+
+class AskAndFiles(FakeTools):
+    """files.read (recorded) beside the real ask.person listing."""
+
+    async def tools(self):
+        return [READ_SPEC, *await AskToolProvider().tools()]
+
+
+def _agent(tmp_path, llm, tools=None, **agent_kw):
+    """An agent whose bundle allows files.read and ask.person, over a provider that
+    lists both."""
+    base = make_agent(tmp_path, allow=["files.read", ASK_TOOL])
+    return Agent(base.bundle, llm=llm, tools=tools or AskAndFiles([READ_SPEC]), **agent_kw)
+
+
+# -- the provider ----------------------------------------------------------------
+
+
+async def test_the_provider_lists_one_tool_that_takes_a_question():
+    [spec] = await AskToolProvider().tools()
+    assert spec["name"] == "ask.person"
+    assert spec["parameters"]["required"] == ["question"]
+
+
+async def test_a_bundle_loads_the_group_and_the_allowlist_still_decides(tmp_path):
+    extra = "  builtin:\n    ask: {}\n"
+    allowed = make_agent(tmp_path / "a", allow=["ask.person"], tools_extra=extra) \
+        if (tmp_path / "a").mkdir() is None else None
+    # No tools= given to the Agent: the provider comes from the bundle's builtin group.
+    loaded = Agent(allowed.bundle, llm=ScriptedLLM("x"))
+    assert [t["name"] for t in await loaded._allowed_tools()] == ["ask.person"]
+    unlisted = make_agent(tmp_path, allow=["files.read"], tools_extra=extra)
+    unlisted = Agent(unlisted.bundle, llm=ScriptedLLM("x"))
+    assert await unlisted._allowed_tools() == []  # loaded, but the bundle did not allow it
+
+
+async def test_called_by_an_engine_that_does_not_end_the_turn_it_says_so():
+    result = await AskToolProvider().call(ASK_TOOL, {"question": "q"})
+    assert "no question was sent" in result
+
+
+async def test_an_unknown_builtin_group_still_fails_the_bundle(tmp_path):
+    with pytest.raises(BundleError, match="available: files, exec, ask"):
+        base = make_agent(tmp_path, allow=[], tools_extra="  builtin:\n    nope: {}\n")
+        Agent(base.bundle, llm=ScriptedLLM("x"))
+
+
+# -- the litellm engine ----------------------------------------------------------
+
+
+async def test_litellm_a_turn_that_calls_it_ends_input_required_with_code_700(tmp_path):
+    tools = AskAndFiles([READ_SPEC])
+    llm = ScriptedLLM(tool_turn(ASK_CALL()), "never reached")
+    agent = _agent(tmp_path, llm, tools)
+    task = await agent.handle_task(Task.from_text("deploy it"))
+    assert task.state is TaskState.INPUT_REQUIRED
+    assert task.reason_code is ReasonCode.HUMAN_INPUT_REQUIRED
+    assert task.metadata[REASON_KEY] == 700 and task.metadata[CABAL_REASON_KEY] == 700
+    assert task.agent_text() == "Which environment?"
+    assert len(llm.calls) == 1  # the model was not asked again
+    assert tools.calls == []  # nothing ran, the ask included
+    assert "ask__person" in [t["function"]["name"] for t in llm.tools_seen[0]]
+
+
+async def test_litellm_calls_beside_it_in_the_same_step_do_not_run(tmp_path):
+    tools = AskAndFiles([READ_SPEC])
+    read = ToolCall(id="r", name="files__read", arguments={"path": "/x"})
+    llm = ScriptedLLM(tool_turn(read, ASK_CALL(), read))
+    task = await _agent(tmp_path, llm, tools).handle_task(Task.from_text("go"))
+    assert task.state is TaskState.INPUT_REQUIRED
+    assert tools.calls == []
+
+
+async def test_litellm_a_blank_question_is_refused_to_the_model_and_the_turn_goes_on(tmp_path):
+    tools = AskAndFiles([READ_SPEC])
+    read = ToolCall(id="r", name="files__read", arguments={"path": "/x"})
+    llm = ScriptedLLM(
+        tool_turn(read, ToolCall(id="a", name="ask__person", arguments={"question": "  "})),
+        "I decided myself",
+    )
+    task = await _agent(tmp_path, llm, tools).handle_task(Task.from_text("go"))
+    assert task.state is TaskState.COMPLETED
+    assert task.agent_text() == "I decided myself"
+    assert tools.calls == []
+    told = [m["content"] for m in llm.calls[1] if m["role"] == "tool"]
+    assert any("needs a question" in t for t in told)
+
+
+async def test_litellm_a_missing_or_non_text_question_is_refused_too(tmp_path):
+    for arguments in ({}, {"question": 7}, {"question": None}):
+        llm = ScriptedLLM(
+            tool_turn(ToolCall(id="a", name="ask__person", arguments=arguments)), "ok"
+        )
+        task = await _agent(tmp_path, llm).handle_task(Task.from_text("go"))
+        assert task.state is TaskState.COMPLETED
+
+
+async def test_litellm_a_turn_that_does_not_call_it_ends_completed(tmp_path):
+    task = await _agent(tmp_path, ScriptedLLM("all done")).handle_task(Task.from_text("go"))
+    assert task.state is TaskState.COMPLETED
+    assert task.reason_code is None
+
+
+async def test_litellm_the_bundle_must_allowlist_it(tmp_path):
+    llm = ScriptedLLM(tool_turn(ASK_CALL()), "answered myself")
+    agent = make_agent(tmp_path, allow=["files.read"], llm=llm, tools=AskAndFiles([READ_SPEC]))
+    task = await agent.handle_task(Task.from_text("go"))
+    assert task.state is TaskState.COMPLETED  # an unlisted ask.person is an unknown tool
+    assert "ask__person" not in [t["function"]["name"] for t in llm.tools_seen[0]]
+
+
+# -- the claude-code engine ------------------------------------------------------
+
+sdk = pytest.importorskip("claude_agent_sdk", reason="the claude-code extra is not installed")
+
+from daedalus.bundle import ClaudeCodeSpec  # noqa: E402
+from daedalus.engines.claude_code import ClaudeCodeEngine  # noqa: E402
+from tests.test_engine_claude_code import _fake_query, _result, _turn  # noqa: E402
+
+
+def _assistant(*blocks):
+    return sdk.AssistantMessage(content=list(blocks), model="m")
+
+
+def _use(name, **arguments):
+    return sdk.ToolUseBlock(id=f"id-{name}", name=name, input=arguments)
+
+
+ASK_SPECS = (READ_SPEC, *[
+    {"name": ASK_TOOL, "description": "ask", "parameters": {"type": "object"}}
+])
+
+
+async def test_claude_code_offers_it_as_an_in_process_mcp_tool_pre_approved(tmp_path):
+    engine = ClaudeCodeEngine(ClaudeCodeSpec())
+    o = engine.options(_turn(tmp_path, tools=ASK_SPECS), sdk, "persona")
+    assert "mcp__daedalus__ask__person" in o.allowed_tools
+    assert "daedalus" in o.mcp_servers
+
+
+async def test_claude_code_a_turn_that_calls_it_ends_input_required_with_code_700(tmp_path):
+    events, calls = [], []
+    seen_after = []
+
+    async def query(*, prompt, options):
+        yield _assistant(_use("mcp__daedalus__ask__person", question="Which environment?"))
+        seen_after.append("read past the ask")  # must never run: the loop stops at the ask
+        yield _result(result="should not be the reply")
+
+    turn = _turn(tmp_path, tools=ASK_SPECS, events=events, calls=calls)
+    task = await ClaudeCodeEngine(ClaudeCodeSpec(), query=query).run(turn)
+    assert task.state is TaskState.INPUT_REQUIRED
+    assert task.reason_code is ReasonCode.HUMAN_INPUT_REQUIRED
+    assert task.agent_text() == "Which environment?"
+    assert seen_after == [] and calls == []
+    assert ("input_required", {"question": "Which environment?"}) in events
+
+
+async def test_claude_code_the_stream_is_closed_when_the_turn_ends(tmp_path):
+    closed = []
+
+    async def query(*, prompt, options):
+        try:
+            yield _assistant(_use("mcp__daedalus__ask__person", question="Q?"))
+            yield _result()
+        finally:
+            closed.append(True)
+
+    task = await ClaudeCodeEngine(ClaudeCodeSpec(), query=query).run(
+        _turn(tmp_path, tools=ASK_SPECS)
+    )
+    assert task.state is TaskState.INPUT_REQUIRED and closed == [True]
+
+
+async def test_claude_code_nothing_else_starts_once_the_ask_is_seen(tmp_path):
+    """The SDK may run the ask's sibling calls while the loop is stopping: our tools
+    refuse, and Claude Code's own are denied, from the moment the ask is seen."""
+    calls, held = [], {}
+
+    async def query(*, prompt, options):
+        held["options"] = options
+        yield _assistant(
+            _use("mcp__daedalus__files__read", path="/x"),
+            _use("mcp__daedalus__ask__person", question="Q?"),
+        )
+        yield _result()
+
+    turn = _turn(tmp_path, tools=ASK_SPECS, calls=calls)
+    task = await ClaudeCodeEngine(ClaudeCodeSpec(), query=query).run(turn)
+    assert task.state is TaskState.INPUT_REQUIRED
+    denied = await held["options"].can_use_tool("Bash", {"command": "ls"}, None)
+    assert isinstance(denied, sdk.PermissionResultDeny) and denied.interrupt is True
+    assert calls == []  # (the handlers' own refusal is the next test)
+
+
+async def test_claude_code_a_blank_question_does_not_end_the_turn(tmp_path):
+    async def query(*, prompt, options):
+        yield _assistant(_use("mcp__daedalus__ask__person", question=" "))
+        yield _result(result="decided myself")
+
+    task = await ClaudeCodeEngine(ClaudeCodeSpec(), query=query).run(
+        _turn(tmp_path, tools=ASK_SPECS)
+    )
+    assert task.state is TaskState.COMPLETED and task.agent_text() == "decided myself"
+
+
+async def test_claude_code_a_turn_that_does_not_call_it_ends_completed(tmp_path):
+    task = await ClaudeCodeEngine(ClaudeCodeSpec(), query=_fake_query(_result(result="done"))).run(
+        _turn(tmp_path, tools=ASK_SPECS)
+    )
+    assert task.state is TaskState.COMPLETED and task.reason_code is None
+
+
+async def test_claude_code_a_bundle_that_does_not_offer_it_ignores_a_call_to_it(tmp_path):
+    async def query(*, prompt, options):
+        yield _assistant(_use("mcp__daedalus__ask__person", question="Q?"))
+        yield _result(result="done")
+
+    task = await ClaudeCodeEngine(ClaudeCodeSpec(), query=query).run(_turn(tmp_path))
+    assert task.state is TaskState.COMPLETED
+
+
+async def test_claude_code_the_handler_the_sdk_runs_says_the_turn_is_ending(tmp_path):
+    """Run an ask handler directly, as the SDK would if it got there first."""
+    turn = _turn(tmp_path, tools=ASK_SPECS)
+    engine = ClaudeCodeEngine(ClaudeCodeSpec())
+    from daedalus.engines.claude_code import _Ending
+
+    ending = _Ending()
+    tools, _ = engine._our_tools(turn, sdk, ending)
+    by_name = {t.name: t for t in tools}
+    ask = by_name["ask__person"]
+    blank = await ask.handler({"question": ""})
+    assert "needs a question" in blank["content"][0]["text"]
+    ending.question = "Q?"
+    read = await by_name["files__read"].handler({"path": "/x"})
+    assert "turn is ending" in read["content"][0]["text"]
+
+
+# -- the person's answer, on Slack ----------------------------------------------
+
+
+async def _slack_agent(tmp_path, llm, tools=None):
+    return _agent(tmp_path, llm, tools, approver=DenyAll())
+
+
+async def test_slack_the_question_goes_in_thread_and_the_answer_resumes_with_history(tmp_path):
+    llm = ScriptedLLM(tool_turn(ASK_CALL("Prod or staging?")), "Deploying to staging.")
+    agent = await _slack_agent(tmp_path, llm)
+    transport, api, _ = make(route="slack:C0ESCALATE")
+
+    await transport.handle_event(event("deploy it", ts="10.0"), agent)
+    assert api.updates[-1][2] == "Prod or staging?" and api.updates[-1][3] == "10.0"
+    assert ("10.0", "white_check_mark") in api.reacts  # a question is not a failure
+    escalations = [p for p in api.posts if p[0] == "C0ESCALATE"]
+    assert len(escalations) == 1 and "Prod or staging?" in escalations[0][1]
+    task = transport._threads[(CH, "10.0")]
+    assert task.state is TaskState.INPUT_REQUIRED
+    assert task.reason_code is ReasonCode.HUMAN_INPUT_REQUIRED
+
+    await transport.handle_event(event("staging", ts="11.0", thread="10.0"), agent)
+    assert api.updates[-1][2] == "Deploying to staging."
+    task = transport._threads[(CH, "10.0")]
+    assert task.state is TaskState.COMPLETED
+    assert task.reason_code is None  # 700 belonged to the last turn
+    assert [m.text for m in task.history] == [
+        "deploy it", "Prod or staging?", "staging", "Deploying to staging.",
+    ]
+    # the model saw the whole thread on the resumed turn
+    seen = [m["content"] for m in llm.calls[1] if m["role"] in ("user", "assistant")]
+    assert any("Prod or staging?" in str(c) for c in seen)
+    assert any("staging" in str(c) for c in seen)
+    assert len([p for p in api.posts if p[0] == "C0ESCALATE"]) == 1  # not again
+
+
+async def test_slack_the_tool_itself_posts_nothing(tmp_path):
+    llm = ScriptedLLM(tool_turn(ASK_CALL("Q?")))
+    agent = await _slack_agent(tmp_path, llm)
+    transport, api, _ = make()  # no escalation route
+    await transport.handle_event(event("go", ts="20.0"), agent)
+    # the placeholder, and the reply that rode its update: nothing else anywhere
+    assert [p[1] for p in api.posts if p[0] == CH] == [api.posts[0][1]]
+    assert len(api.updates) == 1
+
+
+# -- the journal, and the a2a continuation --------------------------------------
+
+
+async def test_the_question_is_journaled_so_the_answer_finds_it_after_a_restart(tmp_path):
+    llm = ScriptedLLM(tool_turn(ASK_CALL("Prod or staging?")))
+    agent = _agent(tmp_path, llm, memory=FakeMemory(tmp_path / "techne.db"))
+    task = await agent.handle_task(Task.from_text("deploy"))
+    assert task.state is TaskState.INPUT_REQUIRED
+    [row] = recent(tmp_path / "journal.db")
+    assert [m["text"] for m in row["history"]] == ["deploy", "Prod or staging?"]
+
+
+def test_resuming_a_task_drops_the_last_turns_reason_and_keeps_the_rest():
+    task = Task.from_text("q")
+    task.reply("Which?", state=TaskState.INPUT_REQUIRED, reason=ReasonCode.HUMAN_INPUT_REQUIRED)
+    task.metadata["keep"] = 1
+    task.resume_with(Message(role="user", text="this one"))
+    assert task.state is TaskState.SUBMITTED and task.reason_code is None
+    assert REASON_KEY not in task.metadata and CABAL_REASON_KEY not in task.metadata
+    assert task.metadata["keep"] == 1
+    assert [m.text for m in task.history] == ["q", "Which?", "this one"]
+
+
+async def test_a2a_an_answer_to_the_question_continues_the_same_task(tmp_path):
+    """The cabal round trip against the a2a transport, with a real agent: dispatch,
+    input-required with 700 and the question, an answer on the same taskId, and the
+    task runs again with its history (what `cbl task --answer` sends)."""
+    from starlette.testclient import TestClient
+
+    from daedalus.transports.a2a import build_a2a_app
+    from tests.test_transport_a2a import send_text
+
+    llm = ScriptedLLM(tool_turn(ASK_CALL("Prod or staging?")), "Done: staging.")
+    client = TestClient(build_a2a_app(_agent(tmp_path, llm)))
+
+    first = send_text(client, "deploy")["result"]
+    assert first["status"]["state"] == "input-required"
+    assert first["status"]["message"]["parts"][0]["text"] == "Prod or staging?"
+    assert first["metadata"]["cabal_reason_code"] == 700
+    second = send_text(client, "staging", taskId=first["id"])["result"]
+    assert second["id"] == first["id"]
+    assert second["status"]["state"] == "completed"
+    assert "cabal_reason_code" not in second["metadata"]
+    assert [m["parts"][0]["text"] for m in second["history"]] == [
+        "deploy", "Prod or staging?", "staging", "Done: staging.",
+    ]

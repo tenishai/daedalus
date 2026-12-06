@@ -485,7 +485,9 @@ class ToolsSpec(_WarnExtra):
         description=(
             "Built-in tool groups. files: {roots: [...], max_bytes} for files.read, "
             "files.list and files.search; exec: {roots: [...], commands, env, timeout, "
-            "max_output} for exec.run, which needs approvals.ceiling.exec: true. "
+            "max_output} for exec.run, which needs approvals.ceiling.exec: true; "
+            "ask: {} for ask.person, which ends the turn input-required with a "
+            "question for a person (list ask.person in tools.allow). "
             "A files root fails the bundle at load when it is /, at or under /proc, "
             "/sys, /dev, /run or /etc, $HOME or a directory above it, or at or under "
             "$TECHNE_HOME. Symlinks are resolved before the check."
