@@ -2105,8 +2105,8 @@ class SlackTransport:
 
         The journal is written by the handler at the end of each completed or
         input-required turn (Agent._journal_conversation) under this same
-        context id, on the memory volume; a handler with no memory has no journal and a restart starts
-        every thread blank, as before. A turn that failed was never journaled
+        context id, on the memory volume; a handler with no memory has no
+        journal and a restart starts every thread blank, as before. A turn that failed was never journaled
         and is not read back -- the history that comes back is the history that
         was answered."""
         key = (channel, thread)

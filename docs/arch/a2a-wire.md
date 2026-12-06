@@ -1,7 +1,7 @@
 ---
 card: arch-card:daedalus-a2a-wire
 updated: 2026-12-06
-anchor: src/daedalus/transports/a2a.py sha=f9d19415e12b31c8bdf1004999c1019b205be07b
+anchor: src/daedalus/transports/a2a.py sha=fb8b07a987a383e2f0c90afe304ec24a4b3a84c4
 anchor: src/daedalus/task.py sha=35c3de12cbee56ea96c156a551114499362b8929
 anchor: src/daedalus/memory/teach.py sha=2422c4be556eedd59f5f0f0aa9ec46f08dfe5d63
 ---
