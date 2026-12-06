@@ -45,3 +45,21 @@ def test_slack_threads_are_dropped_least_recently_used_first():
     assert ("C1", "0") in transport._threads
     assert ("C1", "1") not in transport._threads
     assert ("C1", "new") in transport._threads
+
+
+class AsksAPerson:
+    async def handle_task(self, task: Task) -> Task:
+        task.state = TaskState.INPUT_REQUIRED
+        return task
+
+
+def test_unanswered_questions_past_the_cap_are_dropped_oldest_first():
+    """An input-required task is waiting on a person, not running; left unevictable
+    every unanswered ask.person question stayed in memory for the process life (#312)."""
+    client = TestClient(build_a2a_app(AsksAPerson(), max_tasks=2))
+    for i in range(5):
+        assert peer(client, None, f"q{i}", "x").status_code == 200
+    for i in (0, 1, 2):
+        assert "error" in get(client, None, f"q{i}"), f"q{i} should be evicted"
+    for i in (3, 4):
+        assert get(client, None, f"q{i}")["result"]["id"] == f"q{i}"

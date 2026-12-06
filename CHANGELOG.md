@@ -31,7 +31,9 @@ Issue and pull request numbers all refer to this repository, written in full.
   drops the last turn's reason code, so a thread no longer carries a stale 700 (or 704) into
   its next turn; Slack marks a question with the check mark, not the cross; and an
   `input-required` conversation is journaled like a completed one, so the answer finds the
-  question after a restart. A colleague's task does not get the tool.
+  question after a restart. A colleague's task does not get the tool. An unanswered question is evictable from the a2a
+  task store like a finished task, oldest first past `max_tasks`; a later answer on its
+  `taskId` then answers like an unknown id.
 - **`tools.on_truncated`** (`reply`, `fail` or `continue`, default `reply`): what a reply
   cut off by `max_tokens` with no tool call becomes on the litellm engine. `reply` keeps
   today's behaviour; `fail` makes it a FAILED task with reason 702 so a caller can't take it

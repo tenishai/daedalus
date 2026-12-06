@@ -2099,13 +2099,13 @@ class SlackTransport:
 
     async def _find_thread(self, handler: Handler, channel: str, thread: str) -> Task:
         """The Task for a thread: the one in memory, else the one the journal
-        holds for it (every completed turn, text only, with its senders), else
+        holds for it (every completed or input-required turn, text only, with its senders), else
         a blank one. Whatever is found is remembered, so the journal is read at
         most once per thread per process (#305).
 
-        The journal is written by the handler at the end of each completed turn
-        (Agent._journal_conversation) under this same context id, on the memory
-        volume; a handler with no memory has no journal and a restart starts
+        The journal is written by the handler at the end of each completed or
+        input-required turn (Agent._journal_conversation) under this same
+        context id, on the memory volume; a handler with no memory has no journal and a restart starts
         every thread blank, as before. A turn that failed was never journaled
         and is not read back -- the history that comes back is the history that
         was answered."""
