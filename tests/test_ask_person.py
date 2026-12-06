@@ -93,19 +93,24 @@ async def test_litellm_calls_beside_it_in_the_same_step_do_not_run(tmp_path):
     assert tools.calls == []
 
 
-async def test_litellm_a_blank_question_is_refused_to_the_model_and_the_turn_goes_on(tmp_path):
+async def test_litellm_a_blank_question_is_a_traced_error_and_its_siblings_run(tmp_path):
     tools = AskAndFiles([READ_SPEC])
     read = ToolCall(id="r", name="files__read", arguments={"path": "/x"})
     llm = ScriptedLLM(
         tool_turn(read, ToolCall(id="a", name="ask__person", arguments={"question": "  "})),
         "I decided myself",
     )
-    task = await _agent(tmp_path, llm, tools).handle_task(Task.from_text("go"))
+    agent = _agent(tmp_path, llm, tools)
+    events: list[dict] = []
+    agent.on_event = events.append
+    task = await agent.handle_task(Task.from_text("go"))
     assert task.state is TaskState.COMPLETED
     assert task.agent_text() == "I decided myself"
-    assert tools.calls == []
+    assert tools.calls == [("files.read", {"path": "/x"})]  # the sibling ran; the ask did not
     told = [m["content"] for m in llm.calls[1] if m["role"] == "tool"]
     assert any("needs a question" in t for t in told)
+    traced = [(e["type"], e.get("outcome")) for e in events if e.get("name") == ASK_TOOL]
+    assert traced == [("tool_call", None), ("tool_result", "error")]
 
 
 async def test_litellm_a_missing_or_non_text_question_is_refused_too(tmp_path):
@@ -252,6 +257,26 @@ async def test_claude_code_a_blank_question_does_not_end_the_turn(tmp_path):
         _turn(tmp_path, tools=ASK_SPECS)
     )
     assert task.state is TaskState.COMPLETED and task.agent_text() == "decided myself"
+
+
+async def test_claude_code_a_blank_question_is_a_traced_error_that_passes_no_gate(tmp_path):
+    """The same as the litellm engine: tool_call then tool_result (error), call_tool never
+    reached, and a sibling call is an ordinary call (the loop does not hold it back)."""
+    events, calls = [], []
+    turn = _turn(tmp_path, tools=ASK_SPECS, events=events, calls=calls)
+    tools, _ = ClaudeCodeEngine(ClaudeCodeSpec())._our_tools(turn, sdk)
+    by_name = {t.name: t for t in tools}
+    for arguments in ({"question": " "}, {}, {"question": 7}):
+        events.clear()
+        out = await by_name["ask__person"].handler(arguments)
+        assert "needs a question" in out["content"][0]["text"]
+        assert [(n, f.get("outcome")) for n, f in events] == [
+            ("tool_call", None), ("tool_result", "error")
+        ]
+        assert all(f["name"] == ASK_TOOL for _, f in events)
+    assert calls == []
+    await by_name["files__read"].handler({"path": "/x"})
+    assert calls == [("files.read", {"path": "/x"})]
 
 
 async def test_claude_code_a_turn_that_does_not_call_it_ends_completed(tmp_path):

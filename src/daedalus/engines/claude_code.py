@@ -110,11 +110,17 @@ class ClaudeCodeEngine:
                 if ending.question is not None:
                     return {"content": [{"type": "text", "text": _ENDING}]}
                 if name == ASK_TOOL:
-                    # The loop in run() ends the turn on seeing this call, before the
-                    # SDK runs it; a call that gets here had no question to ask (or the
-                    # SDK ran it first), and the model is told so.
-                    text = BLANK_QUESTION if question_of(arguments) is None else _ENDING
-                    return {"content": [{"type": "text", "text": text}]}
+                    # The loop in run() ends the turn on seeing a call with a question,
+                    # before the SDK runs it. One that gets here has none (or the SDK
+                    # ran it first). A blank one is traced like any call, as an error,
+                    # but runs nothing and passes no gate, as in the litellm engine.
+                    blank = question_of(arguments) is None
+                    if blank:
+                        turn.emit("tool_call", name=name, arguments=arguments)
+                        turn.emit("tool_result", name=name, content=BLANK_QUESTION,
+                                  outcome="error")
+                    return {"content": [{"type": "text",
+                                         "text": BLANK_QUESTION if blank else _ENDING}]}
                 turn.emit("tool_call", name=name, arguments=arguments)
                 result = await turn.call_tool(name, arguments)
                 outcome = getattr(result, "outcome", None)  # #268

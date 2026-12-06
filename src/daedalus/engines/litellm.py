@@ -123,10 +123,6 @@ _REPEAT_REFUSAL = (
     "already have.]"
 )
 
-# A call's result when its step called ask.person without a question (#312).
-_NOT_RUN_ASKING = (
-    "[Not run: this step called ask.person without a question, so none of its calls ran.]"
-)
 # A call's result when the task's time ran out before or while it ran.
 _CUT_OFF = "[Not finished: the task ran out of time before this call returned.]"
 
@@ -581,12 +577,13 @@ class LiteLLMEngine:
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": note})
                 continue
             # ask.person is the end of the turn (#312): the task stops input-required
-            # with the question as its reply, and no call of this step runs.
+            # with the question as its reply, and no call of this step runs. A call
+            # with no question is not an end: it is an error result for that call
+            # alone (below), and the step's other calls run as usual.
             if any(resolve(call.name) == ASK_TOOL for call in tool_calls):
-                ended = await self._ask_person(turn, messages, response, tool_calls, resolve)
+                ended = await self._ask_person(turn, tool_calls, resolve)
                 if ended is not None:
                     return ended
-                continue
             # The same call with the same arguments, over and over, is a model stuck
             # in a loop (#100): each repeat costs a step and returns what it already
             # has. Count consecutive identical calls, across steps and within one.
@@ -615,6 +612,10 @@ class LiteLLMEngine:
                 emit("tool_call", name=canonical, arguments=call.arguments)
                 if name is None:
                     result = f"error: unknown or disallowed tool {call.name!r}"
+                elif name == ASK_TOOL:
+                    # Only a blank ask gets here (a real one ended the turn above). It
+                    # is traced like any call but runs nothing and passes no gate.
+                    result = BLANK_QUESTION
                 elif max_repeats and n == max_repeats:
                     emit("repeat_refused", name=canonical, count=n)
                     result = _REPEAT_REFUSAL.format(count=n)
@@ -631,7 +632,10 @@ class LiteLLMEngine:
                         result = _CUT_OFF
                 # How the call ended, from the code path (#268). Read before the
                 # repeat note: a str `+` drops it.
-                outcome = getattr(result, "outcome", None) if name is not None else "error"
+                outcome = (
+                    getattr(result, "outcome", None)
+                    if name is not None and name != ASK_TOOL else "error"
+                )
                 if outcome in ("ok", "empty"):
                     succeeded.add(call.id)  # tools.compact: only these cover a read
                 if max_repeats and 1 < n < max_repeats:
@@ -721,32 +725,22 @@ class LiteLLMEngine:
                 return task.reply(partial, state=TaskState.FAILED, reason=reason)
         return task.reply(stopped, state=TaskState.FAILED, reason=reason)
 
-    async def _ask_person(self, turn, messages, response, tool_calls, resolve) -> Task | None:
+    async def _ask_person(self, turn, tool_calls, resolve) -> Task | None:
         """The turn's end, when a step called ask.person with a question: the task
-        ends input-required, reason 700. None when it had none to ask (the model is
-        told, and no call of the step ran, as it would be after any refused step)."""
-        question = None
+        ends input-required, reason 700. None when it had none to ask: the step then
+        goes on, the blank call answered with an error and the other calls run."""
         for call in tool_calls:
             if resolve(call.name) == ASK_TOOL:
                 question = question_of(call.arguments)
                 if question is not None:
                     turn.emit("tool_call", name=ASK_TOOL, arguments=call.arguments)
-                    break
-        if question is not None:
-            await turn.checkpoints.drop(turn.task.id)
-            turn.emit("input_required", question=question)
-            return turn.task.reply(
-                question,
-                state=TaskState.INPUT_REQUIRED,
-                reason=ReasonCode.HUMAN_INPUT_REQUIRED,
-            )
-        messages.append(_assistant_message(response.text, tool_calls))
-        for call in tool_calls:
-            canonical = resolve(call.name) or call.name
-            note = BLANK_QUESTION if canonical == ASK_TOOL else _NOT_RUN_ASKING
-            turn.emit("tool_call", name=canonical, arguments=call.arguments)
-            turn.emit("tool_result", name=canonical, content=note, outcome="error")
-            messages.append({"role": "tool", "tool_call_id": call.id, "content": note})
+                    await turn.checkpoints.drop(turn.task.id)
+                    turn.emit("input_required", question=question)
+                    return turn.task.reply(
+                        question,
+                        state=TaskState.INPUT_REQUIRED,
+                        reason=ReasonCode.HUMAN_INPUT_REQUIRED,
+                    )
         return None
 
     async def _wrap_up(

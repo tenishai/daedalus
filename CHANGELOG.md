@@ -21,7 +21,9 @@ Issue and pull request numbers all refer to this repository, written in full.
   with a question, the task ends `input-required` with reason 700 and the question as its
   reply; nothing runs after the call (on the litellm engine, none of that step's other calls
   run; on the Claude Code engine our loop closes the SDK stream at the call and refuses the
-  turn's other tool calls from then on). The tool posts nothing
+  turn's other tool calls from then on). A call with no question ends nothing, on either
+  engine: it is traced as an error call that runs nothing and passes no gate, the model is
+  told, and the step's other calls run as usual. The tool posts nothing
   itself: the transport delivers the reply as it delivers any other. Slack answers in the
   thread and copies 700 to the escalation route, and a person's next message in the thread, or
   an answer on the same a2a `taskId`, or the next line at the CLI prompt, continues the task

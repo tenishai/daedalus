@@ -274,7 +274,7 @@ Both timeouts must be positive; a bundle can raise them, not turn them off.
 
 | Extra | Enables | Reach for it when |
 |---|---|---|
-| (none) | create, chat, run, cli transport, litellm engine, files and exec built-ins | Always: the base. |
+| (none) | create, chat, run, cli transport, litellm engine, the files, exec and ask built-ins | Always: the base. |
 | `mcp` | `tools.provider: mcp` | You use stdio MCP servers. |
 | `claude-code` | `--engine claude-code` (claude-agent-sdk) | Claude Code should run the agent. |
 | `bridge` | the loopback MCP bridge, `engines/bridge.py` (mcp>=2.2, uvicorn) | You build an engine that runs its own loop; no shipped engine uses it. |
