@@ -603,6 +603,11 @@ class MemorySpec(_WarnExtra):
     # conversation. Off by default. Needs `personal: techne`; with no store it
     # would do nothing, so that pairing is rejected below.
     record_turns: bool = False
+    # Offer the `memory.remember` tool (#316): a person says "remember that ..."
+    # and the agent keeps it in the store at once, after checking it is not
+    # already there. Off by default. `tools.allow` still decides whether the
+    # model sees the tool, as for any tool. Needs `personal: techne`.
+    remember: bool = False
     # Reserved (#111): only "none" is accepted. "outbox" used to validate and do
     # nothing, because the team sync outbox (docs/design.md section 7) was never
     # built; it is rejected below rather than silently ignored.
@@ -634,6 +639,16 @@ class MemorySpec(_WarnExtra):
                 "memory.record_turns is on but memory.personal is "
                 f"{self.personal!r}, so there is no store to record into; set "
                 "`personal: techne` or remove `record_turns`"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _remember_needs_a_store(self):
+        if self.remember and self.personal != "techne":
+            raise ValueError(
+                "memory.remember is on but memory.personal is "
+                f"{self.personal!r}, so there is no store to keep anything in; set "
+                "`personal: techne` or remove `remember`"
             )
         return self
 

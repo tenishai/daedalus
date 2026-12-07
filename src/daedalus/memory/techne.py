@@ -24,6 +24,25 @@ PERSON_ROW = "user_prompt"
 REPLY_ROW = "assistant_reply"
 SPEAKER_PREFIX = "speaker: "
 
+# What a person asked the agent to remember (#316): a `fact` row at techne's top
+# confidence, whose `source` says a person said it and whose tags name each
+# person who did. techne's `written_by` column means the instance that pushed a
+# row to a shared store, so the speaker is a tag and that column is left alone.
+REMEMBER_SOURCE = "person"
+SPEAKER_TAG = "speaker:"
+# How many search hits are compared with a statement before it is written.
+_SAME_FACT_ROWS = 10
+
+
+def _normal(text: str) -> str:
+    """A statement as it is compared before a write: case, runs of spaces and
+    the closing punctuation do not make it a different statement."""
+    return " ".join(text.casefold().split()).rstrip(" .!?")
+
+
+def _tags(value: str | None) -> list[str]:
+    return [tag.strip() for tag in (value or "").split(",") if tag.strip()]
+
 
 def session_id(conversation: str, owner: str | None = None) -> str:
     """The techne session one conversation is recorded under. techne stores the
@@ -53,6 +72,9 @@ class TechneMemoryStore:
     person's message, tool call and reply, then techne's checkpoint pass (#192).
     The Agent calls it after a completed task when the bundle says
     `memory.record_turns: true`.
+
+    remember() = keep what a person asked the agent to remember, after checking
+    the store for the same statement (#316). The `memory.remember` tool calls it.
     """
 
     def __init__(
@@ -136,6 +158,111 @@ class TechneMemoryStore:
         # A chat has no clear end, so the session is never closed here: the
         # checkpoint pass keeps its threads current and leaves it open.
         run_session_end(cfg, session, mode=MODE_CHECKPOINT)
+
+    async def remember(
+        self,
+        fact: str,
+        *,
+        speaker: str | None = None,
+        conversation: str | None = None,
+        owner: str | None = None,
+    ) -> dict:
+        """Keep one statement a person asked the agent to remember. Returns
+        {"id", "outcome"}: "saved" for a new row, "confirmed" when the same
+        statement was already kept at top confidence, "raised" when it was kept
+        lower and is now at the top. Raises on failure; the tool reports it.
+
+        The store is searched first, so saying the same thing twice never makes
+        a second row. No model is called."""
+        return await asyncio.to_thread(self._remember, fact, speaker, conversation, owner)
+
+    def _remember(
+        self, fact: str, speaker: str | None, conversation: str | None, owner: str | None
+    ) -> dict:
+        from techne.core import knowledge
+
+        fact = fact.strip()
+        tag = f"{SPEAKER_TAG}{''.join(speaker.replace(',', ' ').split())}" if speaker else ""
+        provenance = None
+        if conversation:
+            # The session build 1 records this conversation under (#192), so a
+            # kept statement points at the turns it was said in.
+            provenance = {
+                "origin_source": REMEMBER_SOURCE,
+                "origin_session": session_id(conversation, owner),
+            }
+        kept = self._same_fact(fact)
+        if kept is None:
+            new = knowledge.store(
+                self.db_path,
+                fact,
+                type="fact",
+                tags=tag,
+                confidence="high",
+                source=REMEMBER_SOURCE,
+                provenance=provenance,
+            )
+            return {"id": new, "outcome": "saved"}
+        tags = _tags(kept.get("tags"))
+        top = kept.get("confidence") == "high"
+        if top and (not tag or tag in tags):
+            # Same statement, same person (or nobody named): the row stays as it
+            # is and its confirmation date moves to now.
+            knowledge.reaffirm(self.db_path, kept["id"])
+            if kept.get("status") == "uncertain":
+                knowledge.reconfirm(self.db_path, kept["id"])
+            return {"id": kept["id"], "outcome": "confirmed"}
+        # techne has no call that raises a row's confidence or adds a tag, so a
+        # statement kept lower, or confirmed by someone new, becomes a new
+        # revision in one transaction; the old row stays readable behind it.
+        if tag and tag not in tags:
+            tags.append(tag)
+        new = knowledge.store(
+            self.db_path,
+            kept["content"],
+            type="fact",
+            tags=",".join(tags),
+            confidence="high",
+            source=REMEMBER_SOURCE,
+            provenance=provenance,
+            supersedes=[kept["id"]],
+        )
+        return {"id": new, "outcome": "confirmed" if top else "raised"}
+
+    def _same_fact(self, fact: str) -> dict | None:
+        """The live `fact` row that already says this, or None. A statement is
+        the same when its words are, whatever its case, spacing or closing
+        punctuation; a rewording is not caught here. The lookup is techne's
+        keyword search, never the vector search: no embedding is computed for a
+        save. A failed lookup is logged and reads as no match, so a broken
+        index costs a second row, not the person's statement."""
+        from techne.core import knowledge, search
+        from techne.core.redaction import redact_credentials
+
+        # techne redacts credentials when it stores, so compare what it would keep.
+        want = _normal(redact_credentials(fact))
+        try:
+            rows = search.search(
+                self.db_path,
+                fact,
+                table="knowledge",
+                limit=_SAME_FACT_ROWS,
+                use_vectors=False,
+                include_archived=False,
+                include_uncertain=True,
+            )
+            for row in rows:
+                if row.get("knowledge_type") != "fact" or row.get("id") is None:
+                    continue
+                # search() clips a row to 500 characters; compare the whole row.
+                full = knowledge.get(self.db_path, row["id"])
+                if not full or full.get("superseded_by") is not None:
+                    continue
+                if _normal(full.get("content") or "") == want:
+                    return {**full, "status": row.get("status")}
+        except Exception:
+            log.warning("looking for the same statement failed; saving it", exc_info=True)
+        return None
 
     async def recall_hits(self, query: str, k: int = 5) -> list[dict]:
         """Up to k of this agent's memories, then up to k hits from other stores, as

@@ -16,6 +16,22 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ### Added
 
+- **`memory.remember`: a person can tell the agent to remember something** (issue
+  #316, first part). With `memory.personal: techne`, `memory.remember: true` and
+  `memory.remember` in `tools.allow`, the model is offered one tool,
+  `memory.remember(fact)`. A call writes the statement into the agent's techne store
+  at once as a `fact` row with confidence `high`, source `person`, a `speaker:<id>`
+  tag and the conversation's techne session in `origin_session`. The speaker is the
+  transport's id for whoever sent the newest message (a Slack user id, or the
+  sign-in a trusted room relayed); the model cannot name one. Before the write the
+  store is searched for the same statement (the same words, whatever the case,
+  spacing or closing punctuation): a match at `high` from the same person only has
+  its confirmation date moved, and a match kept lower or said by someone new becomes
+  one new revision that names every speaker and supersedes the old row. The lookup
+  is techne's keyword search, so a save computes no embedding and calls no model; a
+  rewording of a kept statement is not caught and adds a row. The tool is withheld
+  while the agent answers a colleague. A failed write comes back to the model as a
+  tool error. Off by default, and refused at load without `personal: techne`.
 - **`memory.record_turns` writes every completed turn into the agent's techne store**
   (issue #192, first step). With `memory.personal: techne` and `record_turns: true`, a
   completed task adds one techne observation per event of that turn: each message a

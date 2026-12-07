@@ -1,0 +1,135 @@
+"""memory.remember (#316): what the tool hands the agent's store, and for whom.
+
+The store here is a fake with `remember`, so these run without techne. What a
+real store keeps is pinned in test_memory_remember.py.
+"""
+
+import pytest
+
+from daedalus.agent import Agent
+from daedalus.bundle import Bundle
+from daedalus.protocols import LLMResponse, ToolCall
+from daedalus.task import VERIFIED_SUB_KEY, Message, Task, TaskState
+from tests.fakes import ScriptedLLM
+
+FACT = "The deploy freeze starts on Thursday at 5pm."
+
+
+class KeepingStore:
+    """A MemoryStore that keeps every statement it was asked to remember."""
+
+    def __init__(self, error: Exception | None = None):
+        self.kept: list[dict] = []
+        self.error = error
+
+    async def recall(self, query: str, limit: int = 5) -> list[str]:
+        return []
+
+    async def commit(self, content: str) -> None:
+        return None
+
+    async def remember(self, fact, *, speaker=None, conversation=None, owner=None) -> dict:
+        if self.error:
+            raise self.error
+        self.kept.append(
+            {"fact": fact, "speaker": speaker, "conversation": conversation, "owner": owner}
+        )
+        return {"id": len(self.kept), "outcome": "saved"}
+
+
+def make_agent(tmp_path, *, store, llm, remember="  remember: true\n") -> Agent:
+    (tmp_path / "agent.yaml").write_text(
+        "name: x\nmodel:\n  id: m\n"
+        "tools:\n  provider: none\n  allow:\n    - memory.remember\n"
+        "memory:\n  personal: techne\n" + remember
+    )
+    (tmp_path / "agent-card.json").write_text("{}")
+    (tmp_path / "persona.md").write_text("You are x.")
+    return Agent(Bundle.load(tmp_path), llm=llm, memory=store)
+
+
+def remember_call(**arguments) -> LLMResponse:
+    return LLMResponse(
+        text="", tool_calls=[ToolCall(id="1", name="memory__remember", arguments=arguments)]
+    )
+
+
+async def test_a_statement_reaches_the_store_with_who_said_it_and_where(tmp_path):
+    store = KeepingStore()
+    # The model names a speaker of its own; only the transport's id counts.
+    llm = ScriptedLLM(remember_call(fact=FACT, speaker="U9"), "Noted.")
+    agent = make_agent(tmp_path, store=store, llm=llm)
+    task = Task(
+        context_id="slack:C1:1.1",
+        history=[Message(role="user", text="remember the freeze is Thursday 5pm", sender="U1")],
+        metadata={VERIFIED_SUB_KEY: "service:slack"},
+    )
+
+    task = await agent.handle_task(task)
+
+    assert task.state is TaskState.COMPLETED
+    assert store.kept == [
+        {
+            "fact": FACT,
+            "speaker": "U1",
+            "conversation": "slack:C1:1.1",
+            "owner": "service:slack",
+        }
+    ]
+    assert llm.calls[1][-1]["content"] == "Remembered."
+
+
+async def test_the_room_s_sender_is_the_speaker_only_when_the_room_is_believed(tmp_path):
+    async def speaker(sub):
+        store = KeepingStore()
+        agent = make_agent(tmp_path, store=store, llm=ScriptedLLM(remember_call(fact=FACT), "ok"))
+        metadata = {"room_sender": {"email": "ada@example.com"}, VERIFIED_SUB_KEY: sub}
+        await agent.handle_task(
+            Task(history=[Message(role="user", text="remember this")], metadata=metadata)
+        )
+        return store.kept[0]["speaker"]
+
+    assert await speaker("service:kobo") == "ada@example.com"
+    assert await speaker("agent:other") is None
+
+
+async def test_a_colleague_s_ask_is_not_offered_the_tool(tmp_path):
+    store = KeepingStore()
+    llm = ScriptedLLM(remember_call(fact=FACT), "I can't keep that for a colleague.")
+    agent = make_agent(tmp_path, store=store, llm=llm)
+    task = Task.from_text("remember the freeze is Thursday 5pm")
+    task.metadata["cabal_delegation_depth"] = 1
+
+    await agent.handle_task(task)
+
+    assert not llm.tools_seen[0]
+    assert store.kept == []
+
+
+async def test_a_store_that_fails_is_told_to_the_model_and_the_task_completes(tmp_path):
+    store = KeepingStore(error=RuntimeError("disk is full"))
+    llm = ScriptedLLM(remember_call(fact=FACT), "I could not save that.")
+    agent = make_agent(tmp_path, store=store, llm=llm)
+
+    task = await agent.handle_task(Task.from_text("remember the freeze is Thursday 5pm"))
+
+    assert task.state is TaskState.COMPLETED
+    assert llm.calls[1][-1]["content"] == "tool error: disk is full"
+
+
+async def test_the_tool_is_not_offered_unless_the_bundle_asks(tmp_path):
+    llm = ScriptedLLM("done")
+    agent = make_agent(tmp_path, store=KeepingStore(), llm=llm, remember="")
+
+    await agent.handle_task(Task.from_text("hi"))
+
+    assert not llm.tools_seen[0]
+
+
+def test_remember_without_a_store_is_refused_at_load(tmp_path):
+    (tmp_path / "agent.yaml").write_text("name: x\nmodel:\n  id: m\nmemory:\n  remember: true\n")
+    (tmp_path / "agent-card.json").write_text("{}")
+    (tmp_path / "persona.md").write_text("You are x.")
+
+    with pytest.raises(Exception, match="memory.remember is on but memory.personal"):
+        Bundle.load(tmp_path)

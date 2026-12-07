@@ -233,6 +233,14 @@ _ROOM_EMAIL = re.compile(r"[^\s<>()@]+@[^\s<>()@]+\.[^\s<>()@]+")
 _ROOM_EMAIL_MAX = 254
 
 
+def _newest_sender(task: Task) -> str | None:
+    """The transport's id for whoever sent the newest user message, or None."""
+    for message in reversed(task.history):
+        if message.role == "user":
+            return message.sender
+    return None
+
+
 def _label_room_sender(task: Task, operator_subs: tuple[str, ...]) -> str | None:
     """Label the newest turn with who sent it from the room's chat
     (Message.sender_label), so a rule that names people holds there as it does
@@ -629,6 +637,13 @@ class Agent:
 
             providers.append(SkillsToolProvider(self.bundle.skills))
 
+        if self.bundle.spec.memory.remember and getattr(self.memory, "remember", None):
+            # Before any remote provider, for the reason skills.load is: the
+            # agent's own memory is not a name a server gets to shadow (#316).
+            from daedalus.tools.memory import MemoryToolProvider
+
+            providers.append(MemoryToolProvider(self.memory))
+
         for key, config in spec.builtin.items():
             if key == "files":
                 from daedalus.tools.builtin import FilesToolProvider as group
@@ -867,6 +882,7 @@ class Agent:
             current_context_id,
             current_delegation_depth,
         )
+        from daedalus.tools.memory import Asking, current_asking
 
         current_context_id.set(task.context_id or task.id)
         event_context.set(task.context_id or task.id)
@@ -889,6 +905,16 @@ class Agent:
         current_delegation_depth.set(_inbound_depth(task, DEPTH_KEY))
         current_consult_asker.set(_inbound_asker(task, ASKED_BY_KEY))
         room_sender = _label_room_sender(task, self.operator_subs)
+        # Who memory.remember keeps a statement for (#316): the transport's id
+        # for the person who sent the newest message, else the room's believed
+        # sign-in. Never a name the model read out of the text.
+        current_asking.set(
+            Asking(
+                conversation=task.context_id or task.id,
+                owner=task.metadata.get(VERIFIED_SUB_KEY),
+                speaker=_newest_sender(task) or room_sender,
+            )
+        )
         # A BACKGROUND TASK SPAWNED BELOW THIS LINE INHERITS THE DEPTH, because
         # asyncio.create_task copies the current context (#40 r1 Nit, filed as
         # daedalus#42). _start_revision_pass does exactly that, and its own ask
@@ -1368,9 +1394,19 @@ class Agent:
             current_consult_asker,
             current_delegation_depth,
         )
+        from daedalus.tools.memory import Asking, current_asking
 
         current_delegation_depth.set(_inbound_depth(task, DEPTH_KEY))
         current_consult_asker.set(_inbound_asker(task, ASKED_BY_KEY))
+        # The room's sign-in label is not checkpointed, so a resumed task names
+        # a speaker only where the transport put one on the message (#316).
+        current_asking.set(
+            Asking(
+                conversation=task.context_id or task.id,
+                owner=task.metadata.get(VERIFIED_SUB_KEY),
+                speaker=_newest_sender(task),
+            )
+        )
         ask_ledger.set(AskLedger())
         result = await self._loop(task, state["messages"])
         await self._publish_memory()

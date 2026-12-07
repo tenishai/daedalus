@@ -185,6 +185,16 @@ and gateway issue-tracker tools; it needs those two blocks on.
   into the prompt yet, and the seven-day conversation journal is still written. Reach
   for it when: the agent should keep a record of its conversations that outlives the
   journal.
+- **`memory.remember: true`** (with `memory.personal: techne`, off by default): adds
+  the `memory.remember` tool. When a person says "remember that ...", the agent keeps
+  the statement in its own techne store at once, at techne's top confidence, with who
+  said it (the transport's id for the person, never a name the model supplies) and
+  which conversation it was said in. The store is checked first: the same statement
+  said again confirms the row it already has instead of adding another, and one kept
+  as a lower-confidence guess is raised. Saving makes no model call, and there is no
+  queue and nothing to approve. List `memory.remember` in `tools.allow`, as for any
+  tool. It is not offered while the agent answers a colleague. Reach for it when:
+  people should be able to teach the agent in the conversation they are already in.
 - **`memory.revision: operator`** (opt-in): a background pass where the agent's model
   judges techne's contradiction candidates. A correction the operator taught is promoted;
   one a colleague asserted is promoted only at two agrees (the asserter counts as one, and

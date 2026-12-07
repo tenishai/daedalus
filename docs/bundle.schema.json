@@ -683,6 +683,19 @@
           "title": "Record Turns",
           "default": false
         },
+        "remember": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Remember",
+          "default": false
+        },
         "team": {
           "const": "none",
           "default": "none",
