@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -37,6 +39,21 @@ _SAME_FACT_ROWS = 10
 _PERSON_ROWS = 200
 _PERSON_KEPT = 20
 _SEARCH_SPARE = 4
+# lookup() (#315 item 5). Kept rows and rows of conversation handed back; rows
+# fetched from a search before the window and the viewer are applied; the newest
+# kept rows read when only a window is given; the observations read for a
+# window, newest first (techne's deed log, about 3 ms for 1,000: a window is
+# reached only as far back as this many rows go, until techne can window a
+# search itself); and how many conversations are opened to see who took part.
+_LOOKUP_KEPT = 8
+_LOOKUP_SAID = 40
+_LOOKUP_SPARE = 40
+_LOOKUP_LISTED = 200
+_LOOKUP_LOG_ROWS = 20000
+_LOOKUP_SESSIONS = 40
+# session_id() with an owner: the digest that keeps one caller's conversations
+# apart from another's.
+_OWNED_SESSION = re.compile(r"daedalus:[0-9a-f]{16}:")
 
 
 def _normal(text: str) -> str:
@@ -57,6 +74,59 @@ def speaker_tag(speaker: str | None) -> str:
 
 def _speakers(tags: str | None) -> list[str]:
     return [tag[len(SPEAKER_TAG) :] for tag in _tags(tags) if tag.startswith(SPEAKER_TAG)]
+
+
+def _said(row: dict) -> tuple[str, str | None, str] | None:
+    """(role, sender, text) for an observation that is a person's message or a
+    reply, as record_turn wrote it, else None (a tool call, a note)."""
+    name, content = row.get("tool_name"), str(row.get("content") or "")
+    if name == REPLY_ROW:
+        return "agent", None, content
+    if name != PERSON_ROW:
+        return None
+    if content.startswith(SPEAKER_PREFIX):
+        speaker, _, said = content[len(SPEAKER_PREFIX) :].partition("\n")
+        return "user", speaker, said
+    return "user", None, content
+
+
+def _in_order(rows: list[dict]) -> list[dict]:
+    # techne's timestamp counts whole seconds; the row id settles the order
+    # inside one.
+    return sorted(rows, key=lambda row: (str(row.get("timestamp") or ""), int(row.get("id") or 0)))
+
+
+def _in_window(when, since: str | None, until: str | None) -> bool:
+    """True when the day of `when` (a techne timestamp, UTC) is inside the
+    window; either end may be open. Days are YYYY-MM-DD, so text compares."""
+    day = str(when or "")[:10]
+    if not day:
+        return not (since or until)
+    return (not since or day >= since) and (not until or day <= until)
+
+
+def _topic_score(topic: str):
+    """A function scoring a text against `topic`'s words, as (words found,
+    short words found), or None for a topic with no words. A word of three
+    letters or more counts wherever it appears ("monitor" in "monitors"); a
+    number counts as a whole word; a shorter word ("A" in "monitor A") only
+    breaks ties between texts a longer word found."""
+    tokens = set(re.findall(r"\w+", topic.casefold()))
+    if not tokens:
+        return None
+    long = {token for token in tokens if len(token) > 2 and not token.isdigit()}
+    numbers = {token for token in tokens if token.isdigit()}
+    short = tokens - long - numbers
+
+    def score(text: str) -> tuple[int, int]:
+        text = text.casefold()
+        found = set(re.findall(r"\w+", text))
+        strong = sum(word in text for word in long) + len(numbers & found)
+        weak = len(short & found)
+        # A topic of short words alone ("A B") is matched on them.
+        return (strong, weak) if long or numbers else (weak, 0)
+
+    return score
 
 
 def session_id(conversation: str, owner: str | None = None) -> str:
@@ -93,6 +163,10 @@ class TechneMemoryStore:
 
     conversation() = a recorded conversation read back as its messages, for a
     transport that lost its own copy in a restart (#310).
+
+    lookup() = what was kept, and what was said in the asker's own earlier
+    conversations, about a topic, inside a window of days, or both (#315). The
+    `memory.lookup` tool calls it.
 
     reading() = what a turn reads when the bundle says `memory.weighted: true`
     (#315): the rows kept at top confidence, the rows the person speaking told
@@ -200,24 +274,20 @@ class TechneMemoryStore:
 
         if not self.db_path.exists():
             return None
-        rows = get_observations(self.db_path, session_id(conversation, owner))
-        # techne orders by a timestamp that counts whole seconds; the row id
-        # settles the order inside one.
-        rows.sort(key=lambda row: (str(row.get("timestamp") or ""), row.get("id") or 0))
+        rows = _in_order(get_observations(self.db_path, session_id(conversation, owner)))
         history: list[dict] = []
         followed = False
         for row in rows:
-            name, content = row.get("tool_name"), str(row.get("content") or "")
-            if name == FOLLOWED_ROW:
+            if row.get("tool_name") == FOLLOWED_ROW:
                 followed = True
-            elif name == REPLY_ROW:
-                history.append({"role": "agent", "text": content})
-            elif name == PERSON_ROW:
-                entry = {"role": "user", "text": content}
-                if content.startswith(SPEAKER_PREFIX):
-                    speaker, _, said = content[len(SPEAKER_PREFIX) :].partition("\n")
-                    entry = {"role": "user", "text": said, "sender": speaker}
-                history.append(entry)
+            said = _said(row)
+            if said is None:
+                continue
+            role, sender, text = said
+            entry = {"role": role, "text": text}
+            if sender:
+                entry["sender"] = sender
+            history.append(entry)
         if not history:
             return None
         return {
@@ -225,6 +295,248 @@ class TechneMemoryStore:
             "followed": followed,
             "created_at": str(rows[-1].get("timestamp") or ""),
         }
+
+    async def lookup(
+        self,
+        topic: str = "",
+        *,
+        since: str | None = None,
+        until: str | None = None,
+        speaker: str | None = None,
+        conversation: str | None = None,
+        owner: str | None = None,
+    ) -> dict:
+        """What the store holds about `topic`, inside the days `since` to
+        `until` (YYYY-MM-DD, UTC, either may be None), for the person asking, as
+        {"kept": [{"content", "when", "speakers"}], "said": [{"conversation",
+        "when", "role", "who", "text"}], "partial": bool}.
+
+        kept: live knowledge rows the topic finds (the newest rows when only a
+        window is given), kept or last confirmed inside the window. Another
+        person's low-confidence row is left out, as in reading().
+        said: what people said and what was answered in recorded conversations
+        `speaker` took part in, under the same `owner`, in time order inside
+        each conversation. `conversation`, the one being answered, is left out:
+        the model already has it. A hit comes with the other half of its
+        exchange. With a window the rows of those days are read first and the
+        topic's words are matched inside them, so newer rows on the same topic
+        cannot crowd the window out. Without a window techne's keyword search
+        finds the rows. `partial` says not everything in reach was read: the
+        window holds more rows, or more conversations, than one lookup opens.
+
+        Raises on failure; the tool reports it, so a store that could not be
+        read is never taken for "nothing was said". No model is called."""
+        return await asyncio.to_thread(
+            self._lookup, topic, since, until, speaker, conversation, owner
+        )
+
+    def _lookup(
+        self,
+        topic: str,
+        since: str | None,
+        until: str | None,
+        speaker: str | None,
+        conversation: str | None,
+        owner: str | None,
+    ) -> dict:
+        if not self.db_path.exists():
+            return {"kept": [], "said": [], "partial": False}
+        kept = self._kept_about(topic, since, until, speaker)
+        current = session_id(conversation, owner) if conversation else None
+        said, partial = self._said_about(topic, since, until, speaker, current, owner)
+        return {"kept": kept, "said": said, "partial": partial}
+
+    def _kept_about(
+        self, topic: str, since: str | None, until: str | None, viewer: str | None
+    ) -> list[dict]:
+        from techne.core import knowledge, search
+
+        if topic.strip():
+            rows = search.search(
+                self.db_path,
+                topic,
+                table="knowledge",
+                limit=_LOOKUP_SPARE,
+                use_vectors=self.use_vectors,
+                include_archived=False,
+            )
+        elif since or until:
+            rows = knowledge.list_entries(self.db_path, limit=_LOOKUP_LISTED)
+        else:
+            return []
+        mine = speaker_tag(viewer)
+        kept: list[dict] = []
+        for row in rows:
+            if len(kept) >= _LOOKUP_KEPT:
+                break
+            tags = _tags(row.get("tags"))
+            said_by_others = any(tag.startswith(SPEAKER_TAG) for tag in tags)
+            if row.get("confidence") == "low" and said_by_others and mine not in tags:
+                continue
+            # search() clips a row and carries no created_at; read the row whole.
+            full = knowledge.get(self.db_path, row["id"]) or row
+            days = (full.get("created_at"), full.get("updated_at"))
+            if (since or until) and not any(_in_window(day, since, until) for day in days if day):
+                continue
+            if not full.get("content"):
+                continue
+            kept.append(
+                {
+                    "content": full["content"],
+                    "when": full.get("created_at") or full.get("updated_at"),
+                    "speakers": _speakers(row.get("tags")),
+                }
+            )
+        return kept
+
+    def _said_about(
+        self,
+        topic: str,
+        since: str | None,
+        until: str | None,
+        speaker: str | None,
+        current: str | None,
+        owner: str | None,
+    ) -> tuple[list[dict], bool]:
+        from techne.core import search
+        from techne.core.state import deed_log, get_observations
+
+        score = _topic_score(topic)
+        partial = False
+        if since or until:
+            days = None
+            if since:
+                days = max(1, (datetime.now(UTC).date() - date.fromisoformat(since)).days + 1)
+            log_rows = deed_log(self.db_path, since_days=days, limit=_LOOKUP_LOG_ROWS)
+            # Newest first, and capped: a full read may have stopped short of
+            # the window's first rows.
+            partial = len(log_rows) >= _LOOKUP_LOG_ROWS
+            scored = []
+            for row in log_rows:
+                said = _said(row)
+                if said is None or not _in_window(row.get("timestamp"), since, until):
+                    continue
+                match = score(said[2]) if score else (0, 0)
+                if score and not match[0]:
+                    continue
+                scored.append((match, row))
+            # The best match first; with no topic, the days as they happened.
+            if score:
+                scored.sort(key=lambda pair: pair[0], reverse=True)
+            else:
+                scored.reverse()
+            hits = [row for _, row in scored]
+            # Conversations the asker is seen speaking in, inside what was just
+            # read, are opened first: a busy agent's week is mostly other
+            # people's, and only so many conversations are opened. The rest are
+            # opened while there is room, for a conversation the asker spoke in
+            # only before the window.
+            theirs = {
+                row.get("session_id")
+                for row in log_rows
+                if (_said(row) or (None, 0))[:2] == ("user", speaker)
+            }
+            hits.sort(key=lambda row: row.get("session_id") not in theirs)
+        elif score:
+            theirs = set()
+            hits = [
+                row
+                for row in search.search(
+                    self.db_path,
+                    topic,
+                    table="observations",
+                    limit=_LOOKUP_SPARE,
+                    use_vectors=False,
+                )
+                if _said(row) is not None
+            ]
+        else:
+            return [], False
+
+        def mine(session: str) -> bool:
+            if not session or session == current:
+                return False
+            if owner:
+                return session.startswith(session_id("", owner))
+            return session.startswith("daedalus:") and not _OWNED_SESSION.match(session)
+
+        # A conversation is the asker's when they spoke in it. Each one is read
+        # once, and the read also gives the other half of a hit's exchange.
+        threads: dict[str, list[dict] | None] = {}
+
+        def thread(session: str) -> list[dict] | None:
+            nonlocal partial
+            if session not in threads:
+                if len(threads) >= _LOOKUP_SESSIONS:
+                    # Not read. Said so only for a conversation known to be
+                    # the asker's; the others were a look on the off chance.
+                    partial = partial or session in theirs
+                    return None
+                rows = [
+                    row
+                    for row in _in_order(get_observations(self.db_path, session))
+                    if _said(row) is not None
+                ]
+                spoke = any(
+                    _said(row)[0] == "user" and _said(row)[1] == speaker for row in rows
+                )
+                threads[session] = rows if spoke else None
+            return threads[session]
+
+        picked: dict[str, set[int]] = {}
+        count = 0
+        for hit in hits:
+            if count >= _LOOKUP_SAID:
+                partial = True  # more matched than one lookup hands back
+                break
+            session = str(hit.get("session_id") or "")
+            rows = thread(session) if mine(session) else None
+            if not rows:
+                continue
+            ids = [int(row["id"]) for row in rows]
+            if int(hit["id"]) not in ids:
+                continue
+            at = ids.index(int(hit["id"]))
+            chosen = picked.setdefault(session, set())
+            before = len(chosen)
+            chosen.add(at)
+            if rows[at]["tool_name"] == REPLY_ROW:
+                # The messages this reply answered.
+                back = at - 1
+                while back >= 0 and rows[back]["tool_name"] == PERSON_ROW:
+                    chosen.add(back)
+                    back -= 1
+            else:
+                # The reply to this message, past anything else said before it.
+                ahead = at + 1
+                while ahead < len(rows) and rows[ahead]["tool_name"] == PERSON_ROW:
+                    ahead += 1
+                if ahead < len(rows):
+                    chosen.add(ahead)
+            count += len(chosen) - before
+
+        # Conversations in the order they happened, whatever order found them.
+        def first(item) -> tuple[str, int]:
+            row = threads[item[0]][min(item[1])]
+            return str(row.get("timestamp") or ""), int(row["id"])
+
+        said: list[dict] = []
+        for session, chosen in sorted(picked.items(), key=first):
+            name = _OWNED_SESSION.sub("", session, count=1) if owner else session
+            name = name.removeprefix("daedalus:")
+            for at in sorted(chosen):
+                row = threads[session][at]
+                role, who, text = _said(row)
+                said.append(
+                    {
+                        "conversation": name,
+                        "when": str(row.get("timestamp") or ""),
+                        "role": role,
+                        "who": who,
+                        "text": text,
+                    }
+                )
+        return said, partial
 
     async def remember(
         self,

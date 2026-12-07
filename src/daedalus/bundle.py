@@ -614,6 +614,12 @@ class MemorySpec(_WarnExtra):
     # another person's low-confidence rows left out. Off by default: the prompt
     # is then built as before. Needs `personal: techne`.
     weighted: bool = False
+    # Offer the `memory.lookup` tool (#315): the model looks up what was kept,
+    # and with `record_turns` what was said in the asking person's own earlier
+    # conversations, by topic, by a window of days, or both. Off by default.
+    # `tools.allow` still decides whether the model sees the tool. Needs
+    # `personal: techne`.
+    lookup: bool = False
     # Reserved (#111): only "none" is accepted. "outbox" used to validate and do
     # nothing, because the team sync outbox (docs/design.md section 7) was never
     # built; it is rejected below rather than silently ignored.
@@ -665,6 +671,16 @@ class MemorySpec(_WarnExtra):
                 "memory.weighted is on but memory.personal is "
                 f"{self.personal!r}, so there is no store to read from; set "
                 "`personal: techne` or remove `weighted`"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _lookup_needs_a_store(self):
+        if self.lookup and self.personal != "techne":
+            raise ValueError(
+                "memory.lookup is on but memory.personal is "
+                f"{self.personal!r}, so there is no store to look in; set "
+                "`personal: techne` or remove `lookup`"
             )
         return self
 

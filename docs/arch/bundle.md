@@ -1,8 +1,8 @@
 ---
 card: arch-card:daedalus-bundle
 updated: 2026-12-06
-anchor: src/daedalus/bundle.py sha=b7683cdcd00be1524a4b30164eae0f6324d6ba33
-anchor: docs/bundle.schema.json sha=5e2728298303781c90da5480670156421bdc1cbd
+anchor: src/daedalus/bundle.py sha=99e4cb69e62681e29b33a869a33d88cb7de3f605
+anchor: docs/bundle.schema.json sha=b6d09470ab90dac113c17e3bed354f1c0bd6fb17
 ---
 # bundle — agent.yaml schema and the bundle directory
 
@@ -16,6 +16,7 @@ INVARIANTS:
 - Which engine runs a bundle is NOT in the bundle; `engine.claude_code` only configures that engine. Same bundle must run with and without Claude Code.
 - `memory.revision` unknown value → warn and disable; absent = the revision module is never imported.
 - `memory.weighted` (#315) is off by default and needs `memory.personal: techne`, refused at load otherwise. On, Agent._read_memory asks the store's `reading` in place of recall and Agent._messages adds two blocks to the system prompt and puts a ceiling on the search block (memory/reading.py; see protocols card). Off, the prompt is built exactly as before.
+- `memory.lookup` (#315) is off by default and needs `memory.personal: techne`, refused at load otherwise. On, Agent._tools_from_spec lists the `memory.lookup` tool (tools/memory.py) when the store has `lookup`; `tools.allow` still decides whether the model sees it. With `memory.record_turns` the tool also finds what was said in the asking person's earlier conversations; without it, only what was kept, and the tool's description says so (see protocols card).
 - `memory.remember` (#316) is off by default and needs `memory.personal: techne`, refused at load otherwise. On, Agent._tools_from_spec lists the `memory.remember` tool (tools/memory.py) when the store has `remember`; `tools.allow` still decides whether the model sees it, as for any tool (see protocols card).
 - `memory.record_turns` (#192) is off by default and needs `memory.personal: techne`: on with any other store it is refused at load, since there is nothing to record into. On, Agent hands the store each completed turn (see protocols card).
 - `memory.recall_sources` (#265) is a list of entry-point names, default empty; TechneMemoryStore adds them to techne's `recall.allowed_sources` in memory on every config load and never writes the memory volume. Golden `tests/golden/diarist/` names `daffyne`.

@@ -16,6 +16,19 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ### Added
 
+- **`memory.lookup`: the agent can look up an earlier conversation by topic and
+  date** (issue #315, item 5). With `memory.personal: techne`, `memory.lookup: true`
+  and `memory.lookup` in `tools.allow`, the model is offered one tool,
+  `memory.lookup(topic, since, until)`, with the days as `YYYY-MM-DD` in UTC. It
+  returns what the agent kept and, when `memory.record_turns` is on, what was said
+  in earlier conversations the asking person took part in: their message and the
+  reply, with day and time. Who is asking comes from the transport, never from
+  the model, and another person's conversations are not returned. With a window,
+  the rows of those days are read first and the topic is matched inside them, so
+  newer talk on the same words cannot crowd an older day out. The answer has a
+  ceiling and says when more was found than it shows, or when the window holds
+  more than one lookup reads. No model call is added, and the tool is not
+  offered while the agent answers a colleague.
 - **A recorded Slack thread continues after a restart, however old it is** (the need
   behind issue #310). With `memory.record_turns` on, a thread the transport no
   longer holds is read back from the agent's memory store on its next reply:

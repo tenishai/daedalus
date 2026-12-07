@@ -206,6 +206,18 @@ and gateway issue-tracker tools; it needs those two blocks on.
   three parts are held to 2,000, 600 and 4,000 characters, so the prompt does not
   grow with the store. No model call is added. Reach for it when: the agent should
   know what it was told without being asked the right question.
+- **`memory.lookup: true`** (with `memory.personal: techne`, off by default): adds
+  the `memory.lookup` tool. When a person points at something from before ("what did
+  we say about monitor A two days ago?"), the agent looks it up by topic, by a window
+  of days, or both. It finds what the agent kept and, with `memory.record_turns` on,
+  what was said in earlier conversations: the person's message and the reply, with
+  the day and time. A person is shown only conversations they took part in, and who
+  is asking comes from the transport, never from the model. A window is read by its
+  days first, so a busy week since does not push an older day out of reach. The
+  answer is held to about 5,500 characters and says so when more was found. No model
+  call is added. List `memory.lookup` in `tools.allow`. It is not offered while the
+  agent answers a colleague. Reach for it when: people should be able to pick an old
+  conversation back up.
 - **`memory.revision: operator`** (opt-in): a background pass where the agent's model
   judges techne's contradiction candidates. A correction the operator taught is promoted;
   one a colleague asserted is promoted only at two agrees (the asserter counts as one, and

@@ -659,12 +659,23 @@ class Agent:
 
             providers.append(SkillsToolProvider(self.bundle.skills))
 
-        if self.bundle.spec.memory.remember and getattr(self.memory, "remember", None):
+        memory = self.bundle.spec.memory
+        remember = bool(memory.remember and getattr(self.memory, "remember", None))
+        lookup = bool(memory.lookup and getattr(self.memory, "lookup", None))
+        if remember or lookup:
             # Before any remote provider, for the reason skills.load is: the
-            # agent's own memory is not a name a server gets to shadow (#316).
+            # agent's own memory is not a name a server gets to shadow (#316,
+            # #315).
             from daedalus.tools.memory import MemoryToolProvider
 
-            providers.append(MemoryToolProvider(self.memory))
+            providers.append(
+                MemoryToolProvider(
+                    self.memory,
+                    remember=remember,
+                    lookup=lookup,
+                    conversations=memory.record_turns,
+                )
+            )
 
         for key, config in spec.builtin.items():
             if key == "files":

@@ -709,6 +709,19 @@
           "title": "Weighted",
           "default": false
         },
+        "lookup": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Lookup",
+          "default": false
+        },
         "team": {
           "const": "none",
           "default": "none",

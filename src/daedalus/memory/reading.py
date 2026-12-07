@@ -14,6 +14,10 @@ of the agent or the number of rows in its store:
 
 The ceilings are enforced here, on whatever a store returned, so they hold for
 any store. Nothing in this module reads a store or calls a model.
+
+The `memory.lookup` tool's answer is rendered here too (lookup_text), under
+ceilings of its own: it is read once, in the turn that asked, and is not part
+of every prompt.
 """
 
 from __future__ import annotations
@@ -40,6 +44,12 @@ ALWAYS_INTRO = (
     "known. A line may end with the id of who told you."
 )
 PERSON_HEADING = "## The person speaking"
+
+# The lookup tool's answer: the kept rows, the rows of earlier conversation,
+# and one row of either.
+LOOKUP_KEPT_CHARS = 1500
+LOOKUP_SAID_CHARS = 4000
+LOOKUP_ROW_CHARS = 600
 
 
 def clip(text: str, limit: int) -> str:
@@ -120,3 +130,63 @@ def person_block(speaker: str | None, rows: list[dict], always: list[dict]) -> s
 def hit_lines(lines: list[str]) -> list[str]:
     """The search block's lines under its ceiling, long rows cut and marked."""
     return within(lines, SEARCH_CHARS, HIT_CHARS)
+
+
+def lookup_text(found: dict, *, conversations: bool = True) -> str:
+    """The `memory.lookup` tool's answer for what a store's lookup() returned:
+    {"kept": [{"content", "when", "speakers"}], "said": [{"conversation",
+    "when", "role", "who", "text"}], "partial": bool}. `conversations` is False
+    for an agent that does not record its turns, so nothing is said about
+    conversations it never kept."""
+    parts: list[str] = []
+
+    kept = []
+    for row in found.get("kept") or []:
+        when = str(row.get("when") or "")[:10]
+        line = f"- {f'({when}) ' if when else ''}{_one_line(row.get('content') or '')}"
+        line = clip(line, LOOKUP_ROW_CHARS)
+        speakers = [str(s) for s in row.get("speakers") or []]
+        if speakers:
+            line += f" (from {', '.join(speakers)})"
+        kept.append(line)
+    shown = within(kept, LOOKUP_KEPT_CHARS, LOOKUP_ROW_CHARS + _FROM_ROOM)
+    more = len(shown) < len(kept)
+    if shown:
+        parts.append("Kept in your memory (the day it was kept):\n" + "\n".join(shown))
+
+    said: list[str] = []
+    last = None
+    for row in found.get("said") or []:
+        when = str(row.get("when") or "")
+        if row.get("conversation") != last:
+            last = row.get("conversation")
+            said.append(f"A conversation on {when[:10] or 'an unknown day'}:")
+        who = "you" if row.get("role") == "agent" else _one_line(row.get("who") or "a person")
+        at = f"{when[11:16]} " if when[11:16] else ""
+        said.append(f"- {at}{who}: {_one_line(row.get('text') or '')}")
+    shown = within(said, LOOKUP_SAID_CHARS, LOOKUP_ROW_CHARS)
+    more = more or len(shown) < len(said)
+    while shown and not shown[-1].startswith("- "):
+        shown.pop()  # a conversation's first line with none of its rows under it
+    if shown:
+        parts.append(
+            "Said in earlier conversations the person you are answering took part in "
+            "(times are UTC). Others in this conversation may not have been in "
+            "them:\n" + "\n".join(shown)
+        )
+
+    if not parts:
+        where = "your memory or this person's earlier conversations" if conversations else (
+            "your memory"
+        )
+        parts.append(f"Nothing found in {where} for that.")
+    if more:
+        parts.append(
+            "More was found than fits here. Ask again with a narrower topic or fewer days."
+        )
+    if found.get("partial"):
+        parts.append(
+            "Not everything in reach was read. Ask again with a shorter window or a "
+            "narrower topic to reach the rest."
+        )
+    return "\n\n".join(parts)

@@ -93,11 +93,16 @@ class MemoryStore(Protocol):
     `reading(query, *, speaker=None, k=5, always_chars=2000) -> dict` with
     "always", "person" and "hits", which the Agent calls in place of recall when
     the bundle says `memory.weighted` (#315; daedalus.memory.reading holds the
-    ceilings and renders the rows), and
+    ceilings and renders the rows),
     `conversation(conversation, *, owner=None) -> dict | None` with "history",
     "followed" and "created_at", a recorded conversation read back as its
     messages, which the Slack transport calls for a thread it lost in a restart
-    (#310)."""
+    (#310), and
+    `lookup(topic="", *, since=None, until=None, speaker=None, conversation=None,
+    owner=None) -> dict` with "kept", "said" and "partial", which the
+    `memory.lookup` tool calls when the bundle says `memory.lookup` (#315): what
+    was kept, and what was said in conversations `speaker` took part in, about a
+    topic, inside a window of UTC days, or both."""
 
     async def recall(self, query: str, k: int = 5) -> list[str]: ...
 
