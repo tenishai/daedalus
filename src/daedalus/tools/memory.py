@@ -41,6 +41,11 @@ _REPLIES = {
     "saved": "Remembered.",
     "confirmed": "I already had that. Confirmed it.",
     "raised": "I already had that as less certain. It is now kept as told to me directly.",
+    # The store took this statement out earlier because it holds a secret.
+    "refused": (
+        "Not kept: this was taken out of memory before because it holds a "
+        "secret, and secrets are never kept in memory. Say so to the person."
+    ),
 }
 # Added when the store took a secret's value out of the statement before the write.
 _NO_SECRET = (
@@ -114,8 +119,10 @@ class MemoryToolProvider:
                 "Keep something in your long-term memory. Call it when the person "
                 "you are answering asks you to remember, note or keep something: "
                 "a fact, a decision, a preference, how they want a thing done. "
-                "Do not call it for anything they did not ask you to keep. It is "
-                "saved at once and recalled in later conversations."
+                "Use it only for what they asked you to keep. It is saved at "
+                "once and recalled in later conversations. When nobody asked "
+                "you to keep anything, leave memory out of your reply: do not "
+                "tell a person that you did not save something."
             ),
             "parameters": {
                 "type": "object",

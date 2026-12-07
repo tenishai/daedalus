@@ -88,9 +88,10 @@ class MemoryStore(Protocol):
     a completed task when the bundle says `memory.record_turns` (#192; the rows
     are daedalus.memory.turns.turn_rows),
     `remember(fact, *, speaker=None, conversation=None, owner=None) -> dict` with
-    "id" and "outcome" (saved, confirmed or raised), and "redacted" when a
-    secret's value was left out, which the `memory.remember` tool calls when
-    the bundle says `memory.remember` (#316),
+    "id" and "outcome" (saved, confirmed or raised, or refused for a statement
+    that was taken out before as a secret), and "redacted" when a secret's
+    value was left out, which the `memory.remember` tool calls when the bundle
+    says `memory.remember` (#316),
     `reading(query, *, speaker=None, k=5, always_chars=2000) -> dict` with
     "always", "person" and "hits", which the Agent calls in place of recall when
     the bundle says `memory.weighted` (#315; daedalus.memory.reading holds the
@@ -120,7 +121,17 @@ class MemoryStore(Protocol):
     "id" and "outcome" (retired or refused): the filter calls it to take out a
     row the remember tool just saved in that conversation when it holds a
     secret, and to blank the lines recorded up to `through` that it was saved
-    in; without it the row is left."""
+    in; without it the row is left. The upkeep timer (daedalus.memory.upkeep,
+    #315) runs when the bundle says `memory.upkeep` and the store has
+    `maintain(*, limit=20, idle_hours=6) -> dict` with "closed", "merged",
+    "reaffirmed", "settled" and "failed", one bounded upkeep pass that calls no
+    model and deletes nothing that was kept (a store that does its own upkeep
+    answers with nothing done). With the filter on, the timer also calls
+    `unread(*, limit=5, quiet_seconds=300.0, skip=()) -> list[dict]` with
+    "conversation", "through" and "lines": recorded conversations with lines
+    the filter has not read, oldest first, leaving out the (conversation,
+    owner) pairs in `skip`. "conversation" is the store's own name for one,
+    which `unfiltered` and `filtered` take in place of a conversation and owner."""
 
     async def recall(self, query: str, k: int = 5) -> list[str]: ...
 

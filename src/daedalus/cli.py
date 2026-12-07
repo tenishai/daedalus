@@ -174,6 +174,17 @@ def _print_event(event: dict) -> None:
             f"  [compact] prompt at {event['input_tokens']} tokens: stubbed "
             f"{event['results']} old tool result(s), {event['chars_removed']} chars"
         )
+    elif kind == "upkeep_run":
+        # Counts only (#315): the pass's last run and what it did, in the log.
+        done = " ".join(
+            f"{key}={event[key]}"
+            for key in ("closed", "merged", "reaffirmed", "settled", "unread", "seconds")
+            if key in event
+        )
+        failed = f" failed={','.join(event['failed'])}" if event.get("failed") else ""
+        click.echo(f"  [memory] upkeep: {done}{failed}")
+    elif kind == "upkeep_error":
+        click.echo(f"  [memory] upkeep failed: {_short(redact(str(event.get('error'))))}")
     elif kind in _OPERATOR_GATE_EVENTS and "sub" in event:
         # THE OPERATOR GATE, RENDERED, because otherwise it is not observable
         # at all (#49 r2). `docker/entrypoint.sh` runs with -v, so this

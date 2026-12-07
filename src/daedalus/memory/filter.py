@@ -35,6 +35,8 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from daedalus.memory import secret
+
 log = logging.getLogger(__name__)
 
 LOW, MEDIUM, HIGH = "low", "medium", "high"
@@ -90,9 +92,10 @@ ANSWER_TOKENS = 1500
 
 
 def says_nothing(text: str) -> bool:
-    """True for a line with nothing to keep in it: empty, or only a few words
-    of greeting, thanks or agreement."""
-    text = _MENTION.sub(" ", text).casefold()
+    """True for a line with nothing to keep in it: empty, only a few words
+    of greeting, thanks or agreement, or a line that was blanked (what is
+    left of it is the mark where a secret was taken out)."""
+    text = _MENTION.sub(" ", text.replace(secret.MARK, " ")).casefold()
     words = re.findall(r"[^\W\d_]+", text)
     if re.search(r"\d", text) or len(words) > 6:
         return False
@@ -460,7 +463,8 @@ class Lane:
     turn, by read_conversation(). The store's FILTER_ROW
     says how far each conversation was read, so a restart never asks about the
     same lines twice; lines that were waiting when the process stopped are
-    read with the conversation's next turn.
+    read with the conversation's next turn, or sooner when the upkeep timer
+    (memory/upkeep.py, `memory.upkeep`) finds them unread and notes them here.
 
     `emit(kind, **fields)` gets "filter_read", "filter_error" and
     "filter_ceiling". Nothing here raises into the Agent."""
@@ -523,6 +527,16 @@ class Lane:
             self._task = asyncio.create_task(self._run(), context=contextvars.Context())
         self._wake.set()
 
+    def waiting(self) -> list[tuple[str, str | None]]:
+        """The (conversation, owner) of each conversation with lines this
+        lane has still to read."""
+        return list(self._waiting)
+
+    def has_room(self) -> bool:
+        """False once today's ceiling is reached: nothing noted now would be
+        read today."""
+        return self._room()
+
     async def aclose(self) -> None:
         """Stop the lane. Lines not read yet stay unread in the store."""
         task, self._task = self._task, None
@@ -583,7 +597,7 @@ class Lane:
         waiting = self._waiting[key]
         if not self._room():
             # Unread in the store, so the conversation's next turn on a later
-            # day picks the lines up.
+            # day picks the lines up, or the upkeep timer does.
             del self._waiting[key]
             return
         noted = waiting.lines

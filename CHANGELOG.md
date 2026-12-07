@@ -52,6 +52,48 @@ Issue and pull request numbers all refer to this repository, written in full.
   and key; absent, the agent's model is used with thinking off. Trace events
   `filter_read` (lines, kept, retired, tokens), `filter_error` and
   `filter_ceiling`. A colleague's ask is not read.
+- **`memory.upkeep`: memory is looked after on a timer inside the runtime**
+  (issue #315, item 6). With `memory.personal: techne` and `memory.upkeep: true`,
+  the agent runs one upkeep pass every `memory.upkeep_minutes` (60 by default,
+  5 to 1440), first two minutes after it starts. There is no extra process to
+  deploy, and a one-shot `daedalus run` never starts it. A pass calls no model
+  and deletes nothing that was kept. It does four things in the store, each
+  bounded to 20 items a pass: a conversation nobody has spoken in for 6 hours
+  gets techne's closing pass, so its threads are finished without anyone
+  ending it (a later turn in it is recorded as before); rows kept by
+  `memory.remember` or the filter that say the same words, after case, spacing
+  and closing punctuation, and are over a day old become one row that carries
+  every speaker and the heaviest weight, with the old rows kept behind it as
+  earlier revisions; a row that a search or `memory.lookup` found since the
+  last pass is confirmed again, so a fact in use does not fade with age; and a
+  retire proposal from techne's conflict check that has waited a day with no
+  reviewer is accepted when it is the plain case, a person's newer statement
+  replacing an older row kept from a conversation at the same weight or lower.
+  Any other proposal stays pending for a person. Rewordings of one statement
+  are not merged: that needs a model, and the filter already does it as lines
+  are read.
+  With `memory.filter` on, the pass also hands the lane up to 5 recorded
+  conversations it has not read. That is what picks up lines recorded just
+  before a restart or a crash: until now they waited for that conversation's
+  next turn. A conversation that stays unread is handed over 3 times, then
+  left for a day. Nothing is handed over past the lane's ceiling for the day.
+  A pass does not start while a turn is running; it waits up to 10 minutes,
+  then runs. Each run is one line in the agent's log with its counts, and a
+  trace event: `upkeep_run` (closed, merged, reaffirmed, settled, unread,
+  failed, seconds) or `upkeep_error`. `MemoryStore` gains two optional
+  methods, `maintain()` and `unread()`; a store without `maintain` gets no
+  timer, and one that does its own upkeep can answer with nothing done.
+- **A secret the filter took out of memory is not learned back** (issue #315,
+  item 6). When the filter retires a row as a secret, the store now keeps a
+  hash of that statement (never its words), and `memory.remember` and the
+  filter are refused the same statement afterwards, from anyone, in any
+  conversation; the tool's result tells the model so it can tell the person.
+  It matches the same words after case, spacing and closing punctuation. A
+  rewording is not matched by code: it is saved and is the filter's reader's
+  to judge again. The lines the secret was said in stay blanked, and a
+  blanked line costs no model call when the lane reads it again after a
+  restart; the closing pass reads the lines as they are stored, so a thread
+  it writes cannot hold what was blanked.
 - **A secret said in a sentence is taken out before it is stored** (issue
   #316). techne redacts what has a credential's shape (a vendor's token
   prefix, `password=...`); it does not see "the password for the printer is
@@ -201,6 +243,11 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ### Fixed
 
+- **The `memory.remember` tool no longer has the agent say what it did not save.**
+  Its description told the model not to call it for anything the person did not
+  ask to keep, and some models repeated that to people ("I haven't saved this,
+  since you didn't ask me to"). The description now says to use the tool only
+  for what was asked for, and to leave memory out of the reply otherwise.
 - **`thinking: {mode: off}` no longer fails every call to a hosted model behind an
   OpenAI-compatible proxy.** On an `openai/` route, off sends the body field that
   Qwen-style servers read (`chat_template_kwargs`). A proxy in front of a hosted model

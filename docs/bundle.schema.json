@@ -747,6 +747,34 @@
           "default": null,
           "title": "Filter Model"
         },
+        "upkeep": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Upkeep",
+          "default": false
+        },
+        "upkeep_minutes": {
+          "anyOf": [
+            {
+              "maximum": 1440,
+              "minimum": 5,
+              "type": "integer"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Upkeep Minutes",
+          "default": 60
+        },
         "team": {
           "const": "none",
           "default": "none",
