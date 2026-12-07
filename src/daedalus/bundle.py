@@ -598,6 +598,40 @@ class MemorySpec(_WarnExtra):
     # recall.allowed_sources in memory at every load; nothing is written to the volume.
     # Empty (the default) = whatever the techne home's own config.yaml allows.
     recall_sources: list[str] = Field(default_factory=list)
+    # Record every completed turn in the store (#192): each person's message with
+    # who sent it, each tool call and the reply, under one techne session per
+    # conversation. Off by default. Needs `personal: techne`; with no store it
+    # would do nothing, so that pairing is rejected below.
+    record_turns: bool = False
+    # Offer the `memory.remember` tool (#316): a person says "remember that ..."
+    # and the agent keeps it in the store at once, after checking it is not
+    # already there. Off by default. `tools.allow` still decides whether the
+    # model sees the tool, as for any tool. Needs `personal: techne`.
+    remember: bool = False
+    # Read memory by weight, inside fixed ceilings (#315): the rows kept at top
+    # confidence are in every prompt, the rows the person speaking told the agent
+    # are in theirs, and the search hits have a ceiling, with long rows cut and
+    # another person's low-confidence rows left out. Off by default: the prompt
+    # is then built as before. Needs `personal: techne`.
+    weighted: bool = False
+    # Offer the `memory.lookup` tool (#315): the model looks up what was kept,
+    # and with `record_turns` what was said in the asking person's own earlier
+    # conversations, by topic, by a window of days, or both. Off by default.
+    # `tools.allow` still decides whether the model sees the tool. Needs
+    # `personal: techne`.
+    lookup: bool = False
+    # Read each recorded conversation in the background after the reply is sent
+    # and keep what is worth keeping, by weight (#316): what a person asked to
+    # be kept or said again is high, what was said about the work is medium,
+    # small talk is low and only ever shown to the person who said it. Nothing
+    # is dropped for being small. A row the `remember` tool saved in those
+    # lines takes the weight the lines call for. Off by default. Needs
+    # `personal: techne` and `record_turns`.
+    filter: bool = False
+    # The model the filter asks, as a litellm model id on the same endpoint and
+    # key as `model`. Absent (the default) = the agent's own model. The answer
+    # is a short list, so a smaller model of the same family is usually enough.
+    filter_model: str | None = None
     # Reserved (#111): only "none" is accepted. "outbox" used to validate and do
     # nothing, because the team sync outbox (docs/design.md section 7) was never
     # built; it is rejected below rather than silently ignored.
@@ -621,6 +655,56 @@ class MemorySpec(_WarnExtra):
                 "`team: none`"
             )
         return value
+
+    @model_validator(mode="after")
+    def _record_turns_needs_a_store(self):
+        if self.record_turns and self.personal != "techne":
+            raise ValueError(
+                "memory.record_turns is on but memory.personal is "
+                f"{self.personal!r}, so there is no store to record into; set "
+                "`personal: techne` or remove `record_turns`"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _remember_needs_a_store(self):
+        if self.remember and self.personal != "techne":
+            raise ValueError(
+                "memory.remember is on but memory.personal is "
+                f"{self.personal!r}, so there is no store to keep anything in; set "
+                "`personal: techne` or remove `remember`"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _weighted_needs_a_store(self):
+        if self.weighted and self.personal != "techne":
+            raise ValueError(
+                "memory.weighted is on but memory.personal is "
+                f"{self.personal!r}, so there is no store to read from; set "
+                "`personal: techne` or remove `weighted`"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _lookup_needs_a_store(self):
+        if self.lookup and self.personal != "techne":
+            raise ValueError(
+                "memory.lookup is on but memory.personal is "
+                f"{self.personal!r}, so there is no store to look in; set "
+                "`personal: techne` or remove `lookup`"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _filter_needs_recorded_turns(self):
+        if self.filter and not (self.personal == "techne" and self.record_turns):
+            raise ValueError(
+                "memory.filter is on but the agent does not record its turns, so "
+                "there is nothing for it to read; set `personal: techne` and "
+                "`record_turns: true`, or remove `filter`"
+            )
+        return self
 
     @model_validator(mode="after")
     def _validate_revision(self):

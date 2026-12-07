@@ -25,8 +25,9 @@ VERIFIED_SUB_KEY = "_verified_sub"
 # Absent, blank or not a string, recall uses the prompt text.
 RECALL_KEY = "daedalus_recall"
 # Set by a transport that answers in this conversation without being asked each
-# time (Slack: a thread the agent was @-mentioned in at the top). The journal
-# records it with the conversation and hands it back after a restart.
+# time (Slack: a thread the agent was @-mentioned in at the top). The journal,
+# and a store that records turns (#310), keep it with the conversation and hand
+# it back after a restart.
 FOLLOWED_KEY = "daedalus_followed"
 
 

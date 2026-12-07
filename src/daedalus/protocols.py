@@ -83,7 +83,44 @@ class Transport(Protocol):
 class MemoryStore(Protocol):
     """Optional, so never annotated here (an annotated member is required by
     isinstance): `recall_hits(query, k) -> list[dict]` with "content" and "source",
-    and `publish() -> dict`, which the Agent calls once at task end (#228)."""
+    `publish() -> dict`, which the Agent calls once at task end (#228),
+    `record_turn(conversation, rows, *, owner=None)`, which the Agent calls after
+    a completed task when the bundle says `memory.record_turns` (#192; the rows
+    are daedalus.memory.turns.turn_rows),
+    `remember(fact, *, speaker=None, conversation=None, owner=None) -> dict` with
+    "id" and "outcome" (saved, confirmed or raised), and "redacted" when a
+    secret's value was left out, which the `memory.remember` tool calls when
+    the bundle says `memory.remember` (#316),
+    `reading(query, *, speaker=None, k=5, always_chars=2000) -> dict` with
+    "always", "person" and "hits", which the Agent calls in place of recall when
+    the bundle says `memory.weighted` (#315; daedalus.memory.reading holds the
+    ceilings and renders the rows),
+    `conversation(conversation, *, owner=None) -> dict | None` with "history",
+    "followed" and "created_at", a recorded conversation read back as its
+    messages, which the Slack transport calls for a thread it lost in a restart
+    (#310), and
+    `lookup(topic="", *, since=None, until=None, speaker=None, conversation=None,
+    owner=None) -> dict` with "kept", "said" and "partial", which the
+    `memory.lookup` tool calls when the bundle says `memory.lookup` (#315): what
+    was kept, and what was said in conversations `speaker` took part in, about a
+    topic, inside a window of UTC days, or both. The memory filter
+    (daedalus.memory.filter, #316) runs when the bundle says `memory.filter` and
+    the store has all four of
+    `unfiltered(conversation, *, owner=None) -> dict` with "lines", "through" and
+    "since", the recorded lines the filter has not read,
+    `known_to(speakers, *, conversation=None, owner=None, since=None) -> list[dict]`,
+    what memory already holds from those people, with "new" on a row the
+    remember tool saved during those lines,
+    `keep(fact, *, weight, speaker=None, own=False, people=None, conversation=None,
+    owner=None, same_as=None, settle=False) -> dict` with "id" and "outcome", one
+    weighted row after a check for the same statement, and
+    `filtered(conversation, through, *, owner=None, kept=0) -> None`, which marks
+    how far the conversation was read. A store may also have
+    `retire(row_id, *, conversation, owner=None, through=None) -> dict` with
+    "id" and "outcome" (retired or refused): the filter calls it to take out a
+    row the remember tool just saved in that conversation when it holds a
+    secret, and to blank the lines recorded up to `through` that it was saved
+    in; without it the row is left."""
 
     async def recall(self, query: str, k: int = 5) -> list[str]: ...
 

@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatch
 from pathlib import Path
 
-from daedalus.bundle import Bundle, BundleError, unmet_requirements
+from daedalus.bundle import Bundle, BundleError, ThinkingSpec, unmet_requirements
 from daedalus.enforcement import Enforcement
 from daedalus.engines.base import Engine, EngineTurn
 from daedalus.engines.litellm import (
@@ -33,6 +33,7 @@ from daedalus.guardrails import (
     write_live,
 )
 from daedalus.llm import SPEND_LIMIT_REPLY, SpendLimitReached
+from daedalus.memory import reading
 from daedalus.memory.learnings import LEARNINGS_MARKER
 from daedalus.memory.teach import (
     DEFAULT_OPERATOR_SUBS,
@@ -49,6 +50,7 @@ from daedalus.memory.teach import (
     teach_authorized,
 )
 from daedalus.memory.tooling import apply_tool
+from daedalus.memory.turns import TOOL, TurnTools, current_turn_tools, turn_rows
 from daedalus.protocols import (
     LLM,
     Approver,
@@ -232,10 +234,20 @@ _ROOM_EMAIL = re.compile(r"[^\s<>()@]+@[^\s<>()@]+\.[^\s<>()@]+")
 _ROOM_EMAIL_MAX = 254
 
 
-def _label_room_sender(task: Task, operator_subs: tuple[str, ...]) -> None:
+def _newest_sender(task: Task) -> str | None:
+    """The transport's id for whoever sent the newest user message, or None."""
+    for message in reversed(task.history):
+        if message.role == "user":
+            return message.sender
+    return None
+
+
+def _label_room_sender(task: Task, operator_subs: tuple[str, ...]) -> str | None:
     """Label the newest turn with who sent it from the room's chat
     (Message.sender_label), so a rule that names people holds there as it does
-    in Slack and the model knows whose question it is answering.
+    in Slack and the model knows whose question it is answering. Returns the
+    believed email, or None: it is the room's stable id for the person, which a
+    recorded turn keeps as its speaker (#192).
 
     The key is taken off the task whoever sent it, and believed only on a task
     whose verified sub is on the operator allowlist (teach_authorized): the
@@ -246,16 +258,19 @@ def _label_room_sender(task: Task, operator_subs: tuple[str, ...]) -> None:
 
     raw = task.metadata.pop(ROOM_SENDER_KEY, None)
     if not isinstance(raw, dict) or not teach_authorized(task, operator_subs):
-        return
+        return None
     email = raw.get("email")
     if not isinstance(email, str) or len(email) > _ROOM_EMAIL_MAX:
-        return
+        return None
     email = email.strip()
     if not _ROOM_EMAIL.fullmatch(email) or not task.history:
-        return
+        return None
     newest = task.history[-1]
-    if newest.role == "user" and not newest.sender_label:
+    if newest.role != "user":
+        return None
+    if not newest.sender_label:
         newest.sender_label = f"<{email}>, in the room's chat"
+    return email
 
 
 def _with_inbound_note(messages: list[dict], asker: str | None) -> list[dict]:
@@ -345,6 +360,7 @@ class Agent:
             raise BundleError(f"engine.claude_code.cwd {cwd!r} is not a directory")
         self.operator_subs = self._operator_subs_from_spec()
         self.enforcement = Enforcement.load(bundle.path / "tools", self._tool_overlay_dir())
+        llm_given = llm is not None
         if llm is None:
             import os
 
@@ -364,6 +380,7 @@ class Agent:
             )
         self.llm = llm
         self.memory = memory if memory is not None else self._memory_from_spec()
+        self._filter_lane = self._filter_lane_from_spec(given=llm_given)
         self.tools = tools if tools is not None else self._tools_from_spec()
         # At load whenever it is set, not only when a root uses {workspace}: the Claude
         # Code engine runs in the workspace too (Prudence on PR 248).
@@ -436,6 +453,9 @@ class Agent:
         recorder = current_recorder.get()
         if recorder is not None:
             recorder.observe(event)
+        turn_tools = current_turn_tools.get()
+        if turn_tools is not None:
+            turn_tools.observe(event)
         self.events.publish(event)
         if self.on_event is not None:
             self.on_event(event)
@@ -555,6 +575,27 @@ class Agent:
             found = [{"content": c, "source": "local"} for c in await self.memory.recall(query)]
         return [hit for hit in found if isinstance(hit, dict) and hit.get("content")]
 
+    async def _read_memory(self, query: str, speaker: str | None) -> tuple[list[dict], dict | None]:
+        """The search hits for this message and, when the bundle says
+        `memory.weighted: true` and the store has `reading` (#315), the rows that
+        are in the prompt whatever the message: what the agent always keeps in
+        mind and what the person speaking told it. Without the switch this is
+        _recall and None, and the prompt is built as before."""
+        read = getattr(self.memory, "reading", None)
+        if not self.bundle.spec.memory.weighted or read is None:
+            return await self._recall(query), None
+        got = await read(query, speaker=speaker, always_chars=reading.ALWAYS_CHARS)
+
+        def rows(key: str) -> list[dict]:
+            return [r for r in got.get(key) or [] if isinstance(r, dict) and r.get("content")]
+
+        kept = {"always": rows("always"), "person": rows("person"), "speaker": speaker}
+        hits = rows("hits")
+        self._emit(
+            "memory_read", always=len(kept["always"]), person=len(kept["person"]), hits=len(hits)
+        )
+        return hits, kept
+
     async def _publish_memory(self) -> None:
         """Send this task's tagged facts to the team pool, once, at task end (#228).
         A store without publish() (NoMemory, a test fake) has nothing to send."""
@@ -619,6 +660,24 @@ class Agent:
             from daedalus.tools.skills import SkillsToolProvider
 
             providers.append(SkillsToolProvider(self.bundle.skills))
+
+        memory = self.bundle.spec.memory
+        remember = bool(memory.remember and getattr(self.memory, "remember", None))
+        lookup = bool(memory.lookup and getattr(self.memory, "lookup", None))
+        if remember or lookup:
+            # Before any remote provider, for the reason skills.load is: the
+            # agent's own memory is not a name a server gets to shadow (#316,
+            # #315).
+            from daedalus.tools.memory import MemoryToolProvider
+
+            providers.append(
+                MemoryToolProvider(
+                    self.memory,
+                    remember=remember,
+                    lookup=lookup,
+                    conversations=memory.record_turns,
+                )
+            )
 
         for key, config in spec.builtin.items():
             if key == "files":
@@ -858,6 +917,7 @@ class Agent:
             current_context_id,
             current_delegation_depth,
         )
+        from daedalus.tools.memory import Asking, current_asking
 
         current_context_id.set(task.context_id or task.id)
         event_context.set(task.context_id or task.id)
@@ -879,7 +939,19 @@ class Agent:
         # the identical gap; both ends are fixed.
         current_delegation_depth.set(_inbound_depth(task, DEPTH_KEY))
         current_consult_asker.set(_inbound_asker(task, ASKED_BY_KEY))
-        _label_room_sender(task, self.operator_subs)
+        room_sender = _label_room_sender(task, self.operator_subs)
+        # Who memory.remember keeps a statement for (#316), and whose kept rows
+        # this turn reads (#315): the transport's id for the person who sent the
+        # newest message, else the room's believed sign-in. Never a name the
+        # model read out of the text.
+        speaker = _newest_sender(task) or room_sender
+        current_asking.set(
+            Asking(
+                conversation=task.context_id or task.id,
+                owner=task.metadata.get(VERIFIED_SUB_KEY),
+                speaker=speaker,
+            )
+        )
         # A BACKGROUND TASK SPAWNED BELOW THIS LINE INHERITS THE DEPTH, because
         # asyncio.create_task copies the current context (#40 r1 Nit, filed as
         # daedalus#42). _start_revision_pass does exactly that, and its own ask
@@ -917,7 +989,7 @@ class Agent:
         query = task.metadata.get(RECALL_KEY)
         if not (isinstance(query, str) and query.strip()):
             query = task.user_text()
-        recalled = await self._recall(query)
+        recalled, kept = await self._read_memory(query, speaker)
         if recalled:
             self._emit("recall", count=len(recalled))
         # The per-answer colleague limits (#149) start HERE, after the system-task
@@ -927,12 +999,16 @@ class Agent:
         # What the reply was built from, for post_draft hooks that ask for it (#268).
         recorder = RunRecorder(self.engine_name, self.model_resolution.id)
         token = current_recorder.set(recorder)
+        # The turn's tool calls, kept only when the turn will be recorded (#192).
+        turn_tools = TurnTools() if self._records_turns() else None
+        tools_token = current_turn_tools.set(turn_tools)
         try:
             result = await self._loop(
-                task, self._messages(task, recalled, notices=pre.notices)
+                task, self._messages(task, recalled, notices=pre.notices, kept=kept)
             )
         finally:
             current_recorder.reset(token)
+            current_turn_tools.reset(tools_token)
         record = recorder.record()
         _log_usage(record)
         # One per task, after the recorder is reset, so the record never sees
@@ -975,7 +1051,86 @@ class Agent:
                 error = str(exc)
             if error:
                 self._emit("journal_error", error=error)
+            if turn_tools is not None:
+                # A colleague's ask has no person behind it; the asking agent's
+                # name is what the caller said, not a verified identity.
+                asker = current_consult_asker.get()
+                await self._record_turn(
+                    result, turn_tools, room_sender or (f"agent:{asker}" if asker else None)
+                )
         return result
+
+    def _records_turns(self) -> bool:
+        """The bundle asked for turns to be recorded and the store can (#192)."""
+        return bool(
+            self.bundle.spec.memory.record_turns
+            and getattr(self.memory, "record_turn", None) is not None
+        )
+
+    async def _record_turn(self, task: Task, tools: TurnTools, speaker: str | None) -> None:
+        """Hand the store the turn that just completed (#192): what people said
+        since the last reply, this task's tool calls, and the reply. Best-effort
+        like the journal: the task already succeeded, and a memory failure is
+        logged and traced, never raised."""
+        try:
+            rows = turn_rows(task, tools, speaker=speaker)
+            if not rows:
+                return
+            await self.memory.record_turn(
+                task.context_id or task.id, rows, owner=task.metadata.get(VERIFIED_SUB_KEY)
+            )
+        except Exception as exc:
+            log.warning("recording the turn failed; the task completed", exc_info=True)
+            self._emit("turn_record_error", error=str(exc))
+            return
+        self._emit("turn_recorded", rows=len(rows))
+        # The reply is sent and the turn is in the store: tell the filter's
+        # lane the conversation grew (#316), and whether the remember tool
+        # saved in this turn: that row is weighed, or taken out, without
+        # waiting. A colleague's ask has no person behind it, so it is not read.
+        if self._filter_lane is not None and not (speaker or "").startswith("agent:"):
+            from daedalus.tools.memory import REMEMBER_TOOL
+
+            said = sum(row["kind"] != TOOL for row in rows)
+            self._filter_lane.note(
+                task.context_id or task.id,
+                owner=task.metadata.get(VERIFIED_SUB_KEY),
+                lines=said,
+                saved=any(row.get("tool") == REMEMBER_TOOL for row in rows),
+            )
+
+    def _filter_lane_from_spec(self, *, given: bool):
+        """The lane that reads recorded conversations for what to keep (#316),
+        or None: the bundle did not ask (`memory.filter`), turns are not
+        recorded, or the store cannot keep by weight. It asks the agent's own
+        model with thinking off and a short answer, or `memory.filter_model`
+        on the same endpoint; a client handed to the Agent is used as it is."""
+        memory = self.bundle.spec.memory
+        if not memory.filter or not self._records_turns():
+            return None
+        if any(
+            getattr(self.memory, name, None) is None
+            for name in ("unfiltered", "known_to", "keep", "filtered")
+        ):
+            return None
+        from daedalus.memory.filter import ANSWER_TOKENS, Lane
+
+        llm = self.llm
+        if memory.filter_model or not given:
+            import os
+
+            from daedalus.llm import LiteLLMClient
+
+            model = self.bundle.spec.model
+            llm = LiteLLMClient(
+                memory.filter_model or model.id,
+                max_tokens=ANSWER_TOKENS,
+                api_base=model.api_base,
+                api_key=os.environ.get(model.api_key_env) if model.api_key_env else None,
+                timeout=model.request_timeout,
+                thinking=ThinkingSpec(mode="off"),
+            )
+        return Lane(self.memory, llm, agent=self.bundle.spec.name, emit=self._emit)
 
     def _journal_conversation(self, task: Task) -> str | None:
         """Append the completed conversation to the journal the learnings
@@ -1323,9 +1478,19 @@ class Agent:
             current_consult_asker,
             current_delegation_depth,
         )
+        from daedalus.tools.memory import Asking, current_asking
 
         current_delegation_depth.set(_inbound_depth(task, DEPTH_KEY))
         current_consult_asker.set(_inbound_asker(task, ASKED_BY_KEY))
+        # The room's sign-in label is not checkpointed, so a resumed task names
+        # a speaker only where the transport put one on the message (#316).
+        current_asking.set(
+            Asking(
+                conversation=task.context_id or task.id,
+                owner=task.metadata.get(VERIFIED_SUB_KEY),
+                speaker=_newest_sender(task),
+            )
+        )
         ask_ledger.set(AskLedger())
         result = await self._loop(task, state["messages"])
         await self._publish_memory()
@@ -1636,7 +1801,11 @@ class Agent:
             )
 
     def _messages(
-        self, task: Task, recalled: list[dict], notices: list[str] | None = None
+        self,
+        task: Task,
+        recalled: list[dict],
+        notices: list[str] | None = None,
+        kept: dict | None = None,
     ) -> list[dict]:
         # The model has no clock of its own: without this line one agent said it
         # didn't know the date and another invented one (issue #171). Read when the
@@ -1654,14 +1823,27 @@ class Agent:
         system = self.bundle.persona
         if self._rules.text:
             system += f"\n\n{self._rules.text}"
+        # `kept` is None unless the bundle says memory.weighted (#315). What the
+        # agent always keeps in mind changes only when a row is saved or
+        # confirmed, so it goes above the clock, with the parts of the prompt
+        # that are the same from one task to the next.
+        always = reading.always_block(kept["always"]) if kept else ""
+        if always:
+            system += f"\n\n{always}"
         system += f"\n\n{_CLOCK_HEADING}\n" + _clock_lines(now)
         index = self._skills_index()
         if index:
             system += index
+        person = (
+            reading.person_block(kept["speaker"], kept["person"], kept["always"]) if kept else ""
+        )
+        if person:
+            system += f"\n\n{person}"
         if recalled:
-            system += f"\n\n{_RECALL_HEADING}\n{_RECALL_INTRO}\n" + "\n".join(
-                f"- {_provenance(hit)} {hit['content']}" for hit in recalled
-            )
+            lines = [f"- {_provenance(hit)} {hit['content']}" for hit in recalled]
+            if kept is not None:
+                lines = reading.hit_lines(lines)
+            system += f"\n\n{_RECALL_HEADING}\n{_RECALL_INTRO}\n" + "\n".join(lines)
         # Where the conversation is happening, when a transport says so. The
         # Slack transport stamps its wake mode (an enum, never free text: task
         # metadata rides in from the wire on a2a, so only a known value turns
@@ -1874,6 +2056,11 @@ class Agent:
             try:
                 await closer()
             except Exception:  # teardown must never mask the real work
+                pass
+        if self._filter_lane is not None:
+            try:
+                await self._filter_lane.aclose()
+            except Exception:
                 pass
 
     def _colleagues_for_revision(self):
