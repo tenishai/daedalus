@@ -100,16 +100,17 @@ def test_the_answer_is_checked_not_trusted():
     known = [
         {"id": 4, "content": "U1 said the deploy freeze is on Thursday."},
         {"id": 5, "content": "U1 said the staging database is resized on Fridays."},
-        {"id": 6, "content": "The deploy freeze is on Thursday.", "new": True},
     ]
     reply = "```json\n" + answer(
         {**KEEP, "who": "U9"},  # nobody by that id spoke
         {**KEEP, "weight": "huge"},  # not a weight
         {**KEEP, "same_as": 4, "fact": "#4 " + KEEP["fact"]},  # the list's number copied
+        {**KEEP, "same_as": 4},  # one row is answered for once
         {**KEEP, "same_as": 5},  # a row about something else
         {**KEEP, "same_as": 99},  # a row that was not shown
-        {**KEEP, "same_as": 6, "weight": "high", "fact": "#6"},  # no sentence: the row's words
+        {"weight": "high", "same_as": 5, "fact": ""},  # U1 said nothing like row 5
         {**KEEP, "fact": "same_as"},  # no sentence and no row: nothing to keep
+        {**KEEP, "fact": "U1 said that the billing queue moves next sprint."},  # U1 did not
         {**KEEP, "own": True, "weight": "high", "people": ["U1", "U9"]},
     ) + "\n```"
 
@@ -117,15 +118,31 @@ def test_the_answer_is_checked_not_trusted():
 
     assert readable
     assert [(k["speaker"], k["weight"], k["same_as"], k["settle"]) for k in keeps] == [
-        (None, "medium", None, False),
         ("U1", "medium", 4, False),
         ("U1", "medium", None, False),
         ("U1", "medium", None, False),
-        ("U1", "high", 6, True),
         (None, "medium", None, False),
     ]
+    assert {k["fact"] for k in keeps} == {KEEP["fact"]}
     assert keeps[-1]["own"] and keeps[-1]["people"] == ["U1"]
-    assert [k["fact"] for k in keeps] == [KEEP["fact"]] * 4 + [known[2]["content"], KEEP["fact"]]
+
+
+def test_a_row_the_tool_just_saved_is_settled_and_never_written_twice():
+    known = [{"id": 6, "content": "The deploy freeze is on Thursday.", "new": True}]
+    told = [{"role": "user", "who": None, "when": "", "text": "the freeze is Thursday"}]
+
+    weighed, _ = parse(answer({"weight": "medium", "same_as": 6, "fact": "#6"}), LINES, known)
+    twice, _ = parse(answer({"weight": "low", "same_as": 6, "fact": ""}, KEEP), LINES, known)
+    unpointed, _ = parse(answer(KEEP), LINES, known)
+    muddled, _ = parse(answer({**KEEP, "own": True, "same_as": 6, "weight": "low"}), LINES, known)
+    nameless, _ = parse(answer({**KEEP, "who": None}), told, known)
+
+    row = ("U1", "The deploy freeze is on Thursday.", 6, True)
+    assert [(k["speaker"], k["fact"], k["same_as"], k["settle"]) for k in weighed] == [row]
+    assert [(k["weight"], k["same_as"]) for k in twice] == [("low", 6)]
+    assert [(k["speaker"], k["fact"], k["same_as"], k["settle"]) for k in unpointed] == [row]
+    assert [(k["own"], k["weight"], k["settle"]) for k in muddled] == [(False, "low", True)]
+    assert [(k["speaker"], k["same_as"]) for k in nameless] == [(None, 6)]
 
 
 def test_an_answer_that_is_not_a_list_keeps_nothing():

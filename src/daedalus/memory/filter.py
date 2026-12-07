@@ -209,24 +209,49 @@ def _alike(fact: str, row: str, ids: set[str]) -> bool:
     return small > 0 and len(one & other) >= max(2, small // 2)
 
 
+def _said_in(sentence: str, spoken: str, ids: set[str]) -> bool:
+    """True when the words of a sentence show up in what a person said, by
+    the first letters of each word so "resized" meets "resize". It is how a
+    thing the assistant said by itself is told from a thing a person said.
+    With no word to go by on either side there is nothing to check."""
+    one = {word[:5] for word in _about(sentence, ids)}
+    other = {word[:5] for word in _about(spoken, ids)}
+    if not one or not other:
+        return True
+    return len(one & other) >= min(2, len(one), len(other))
+
+
 def parse(
     reply: str, lines: list[dict], known: list[dict] | None = None
 ) -> tuple[list[dict], bool]:
     """(keeps, readable) from the model's answer. Each keep is {"fact",
     "weight", "speaker", "own", "people", "same_as", "settle"}.
 
-    The answer is checked, never trusted: a weight that is not one of the
-    three drops the item; `speaker` and `people` are only ids that speak in
-    `lines`; `same_as` is only a row that was shown and that shares the
-    sentence's words; the agent's own conclusion is medium whatever the answer
-    says, and names no speaker. `settle` is set when the row was saved by the
-    remember tool during these lines, so the store gives it this weight. An
-    answer that is not a JSON list keeps nothing and reads as not readable."""
+    The answer is checked, never trusted. A weight that is not one of the
+    three drops the item. `speaker` and `people` are only ids that speak in
+    `lines`, and what a person is said to have said must share words with
+    their own lines: the assistant repeating its memory is not a person saying
+    it again. `same_as` is only a row that was shown, that the person's lines
+    bear out, and that shares the sentence's words when a sentence is given.
+    The agent's own conclusion is medium whatever the answer says, and names
+    no speaker.
+
+    A row the remember tool saved during these lines ("new") is a person's
+    statement: `settle` is set, so the store gives it this weight, and a
+    sentence that says the same as such a row is that row, not a second one.
+    One row is answered for once. An answer that is not a JSON list keeps
+    nothing and reads as not readable."""
     found = _json_list(reply)
     if found is None:
         return [], False
-    speakers = {line["who"] for line in lines if line.get("role") == "user" and line.get("who")}
+    said: dict[str | None, list[str]] = {}
+    for line in lines:
+        if line.get("role") == "user":
+            said.setdefault(line.get("who") or None, []).append(str(line.get("text") or ""))
+    speakers = {who for who in said if who}
+    everyone = " ".join(text for texts in said.values() for text in texts)
     shown = {row["id"]: row for row in (known or [])[:KNOWN_LIMIT]}
+    answered: set[int] = set()
     keeps: list[dict] = []
     for item in found:
         if len(keeps) >= KEEPS_LIMIT:
@@ -240,26 +265,54 @@ def parse(
         if len(fact.split()) < 3:
             fact = ""
         weight = item.get("weight")
-        same_as = item.get("same_as")
-        row = shown.get(same_as) if type(same_as) is int else None
-        if row is not None and not fact:
-            fact = row["content"]
-        elif row is not None and not _alike(fact, row["content"], speakers):
-            row = None
-        if not fact or weight not in WEIGHTS:
-            continue
         own = item.get("own") is True
         who = item.get("who")
+        who = who if isinstance(who, str) and who in speakers else None
+        same_as = item.get("same_as")
+        row = shown.get(same_as) if type(same_as) is int else None
+        if row is not None and row.get("new"):
+            own = False
+        elif own:
+            if row is not None and not (fact and _alike(fact, row["content"], speakers)):
+                row = None
+        else:
+            if speakers and who is None:
+                continue  # nobody by that id spoke in these lines
+            spoken = " ".join(said[who]) if who else everyone
+            if row is not None and not (
+                _said_in(row["content"], spoken, speakers)
+                and (not fact or _alike(fact, row["content"], speakers))
+            ):
+                row = None
+            if row is None and fact:
+                if not _said_in(fact, spoken, speakers):
+                    continue  # the assistant said it; no person did
+                row = next(
+                    (
+                        saved
+                        for saved in shown.values()
+                        if saved.get("new") and _alike(fact, saved["content"], speakers)
+                    ),
+                    None,
+                )
+        if row is not None and row["id"] in answered:
+            continue
+        if row is not None and (not fact or row.get("new")):
+            fact = row["content"]
+        if not fact or weight not in WEIGHTS:
+            continue
+        if row is not None:
+            answered.add(row["id"])
         people = item.get("people") if isinstance(item.get("people"), list) else []
         keeps.append(
             {
                 "fact": fact,
                 "weight": MEDIUM if own else weight,
-                "speaker": who if not own and who in speakers else None,
+                "speaker": None if own else who,
                 "own": own,
                 "people": [person for person in people if person in speakers] if own else [],
                 "same_as": row["id"] if row is not None else None,
-                "settle": bool(row is not None and row.get("new") and not own),
+                "settle": bool(row is not None and row.get("new")),
             }
         )
     return keeps, True
