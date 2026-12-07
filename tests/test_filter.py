@@ -155,6 +155,21 @@ def test_a_short_word_meets_its_longer_form():
     assert readable and [keep["fact"] for keep in keeps] == ["U1 has a dog named Biscuit."]
 
 
+def test_only_a_just_saved_row_that_names_a_secret_can_be_taken_out():
+    known = [
+        {"id": 6, "content": "The printer password is correct horse battery.", "new": True},
+        {"id": 7, "content": "U1 said the vault passphrase is open sesame."},
+        {"id": 8, "content": "U1 has a dog named Biscuit.", "new": True},
+    ]
+    gone = [{"weight": "secret", "same_as": row, "fact": ""} for row in (6, 7, 8, 6)]
+    said = {"weight": "secret", "fact": "U1 said the freeze password is on Thursday."}
+
+    keeps, readable = parse(answer(*gone, said), LINES, known)
+
+    assert readable
+    assert [(k["same_as"], k["retire"], k["fact"]) for k in keeps] == [(6, True, "")]
+
+
 def test_an_answer_that_is_not_a_list_keeps_nothing():
     assert parse("I would keep the freeze.", LINES) == ([], False)
     assert parse("[]", LINES) == ([], True)
@@ -173,6 +188,31 @@ async def test_one_pass_keeps_what_came_back_and_marks_the_lines_read():
     assert store.marks == [("c1", 2, "sub", 1)]
     assert (again["lines"], again["asked"]) == (0, False)
     assert len(llm.calls) == 1
+
+
+async def test_a_row_taken_out_is_not_counted_as_kept():
+    class Retiring(LinesStore):
+        gone: list = []
+
+        async def retire(self, row_id, *, conversation, owner=None) -> dict:
+            self.gone.append((row_id, conversation, owner))
+            return {"id": row_id, "outcome": "retired"}
+
+    known = [{"id": 6, "content": "The printer password is correct horse battery.", "new": True}]
+    reply = answer({"weight": "secret", "same_as": 6, "fact": ""})
+    store, plain = Retiring(known=known), LinesStore(known=known)
+    made, seen = lane(store, ScriptedLLM(reply))
+
+    made.note("c1", owner="sub")
+    await made._task
+    # A store with no `retire` leaves the row, and the pass still completes.
+    left = await memory_filter.read_conversation(plain, ScriptedLLM(reply), "c1", agent="pilot")
+
+    assert store.gone == [(6, "c1", "sub")]
+    assert (store.kept, store.marks) == ([], [("c1", 2, "sub", 0)])
+    assert [(e["kept"], e["retired"], e["refused"]) for e in seen] == [(0, 1, 0)]
+    assert made.keeps == 0
+    assert (left["outcomes"], plain.marks) == ([], [("c1", 2, None, 0)])
 
 
 async def test_a_turn_with_nothing_in_it_asks_no_model_and_is_still_marked_read():

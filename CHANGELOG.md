@@ -27,7 +27,12 @@ Issue and pull request numbers all refer to this repository, written in full.
   `memory.weighted` shows it only to the person who said it. A thing said again
   goes one step up and never becomes a second row. What the agent worked out
   from what people told it is kept at `medium`, marked as its own, with the
-  people it came from. Text that reads as a credential is refused. The reply
+  people it came from. Text that reads as a credential is refused. One thing
+  can be taken out of memory, and only one: a row the `memory.remember` tool
+  saved during the lines being read, when the model says it holds a secret
+  and the row's own words name one (a password, a passcode, a key, a token).
+  The row is deleted with its earlier revisions; no older row can go this
+  way, and the conversation's recorded lines are not changed. The reply
   never waits for the lane: one conversation is read at a time, once it has
   grown by 6 lines and a minute has passed, and once more after 90 seconds of
   quiet. A turn with nothing in it (a greeting, thanks) costs no model call.
@@ -38,8 +43,18 @@ Issue and pull request numbers all refer to this repository, written in full.
   it is kept in the same turn, and the lane then settles what that row weighs.
   `memory.filter_model` names a model for the lane on the agent's own endpoint
   and key; absent, the agent's model is used with thinking off. Trace events
-  `filter_read` (lines, kept, tokens), `filter_error` and `filter_ceiling`. A
-  colleague's ask is not read.
+  `filter_read` (lines, kept, retired, tokens), `filter_error` and
+  `filter_ceiling`. A colleague's ask is not read.
+- **A secret said in a sentence is taken out before it is stored** (issue
+  #316). techne redacts what has a credential's shape (a vendor's token
+  prefix, `password=...`); it does not see "the password for the printer is
+  ...". Now the value in such a sentence is replaced with a redaction marker
+  at the three writes daedalus makes: a recorded turn (`memory.record_turns`),
+  a statement saved by `memory.remember` (the tool's result tells the model,
+  so it can tell the person), and a row the filter would keep (refused). It
+  is a pattern, in English: a made-up looking value after a word that names
+  a secret. A password made of plain words is not seen by it; with
+  `memory.filter` on, the lane's reader is the second net for that one.
 - **`memory.lookup`: the agent can look up an earlier conversation by topic and
   date** (issue #315, item 5). With `memory.personal: techne`, `memory.lookup: true`
   and `memory.lookup` in `tools.allow`, the model is offered one tool,

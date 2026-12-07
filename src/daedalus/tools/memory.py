@@ -42,6 +42,11 @@ _REPLIES = {
     "confirmed": "I already had that. Confirmed it.",
     "raised": "I already had that as less certain. It is now kept as told to me directly.",
 }
+# Added when the store took a secret's value out of the statement before the write.
+_NO_SECRET = (
+    " The password, key or token in it was left out: secrets are never kept in "
+    "memory. Say so to the person."
+)
 
 
 @dataclass(frozen=True)
@@ -202,7 +207,8 @@ class MemoryToolProvider:
             conversation=asking.conversation if asking else None,
             owner=asking.owner if asking else None,
         )
-        return _REPLIES.get(kept.get("outcome"), _REPLIES["saved"])
+        reply = _REPLIES.get(kept.get("outcome"), _REPLIES["saved"])
+        return reply + _NO_SECRET if kept.get("redacted") else reply
 
     async def _lookup(self, payload: dict) -> str:
         topic = payload.get("topic") or ""

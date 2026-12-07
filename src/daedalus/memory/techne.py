@@ -14,6 +14,8 @@ import re
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from daedalus.memory import secret
+
 log = logging.getLogger(__name__)
 
 # techne.api.recall only slices its result to `limit`; this keeps all of it.
@@ -73,6 +75,15 @@ def _normal(text: str) -> str:
     """A statement as it is compared before a write: case, runs of spaces and
     the closing punctuation do not make it a different statement."""
     return " ".join(text.casefold().split()).rstrip(" .!?")
+
+
+def _no_secrets(text: str) -> str:
+    """`text` as the store may hold it: what techne redacts as a credential,
+    and the value of a secret said in a sentence (memory/secret.py), which
+    techne does not see."""
+    from techne.core.redaction import redact_credentials
+
+    return secret.redact(redact_credentials(text))
 
 
 def _tags(value: str | None) -> list[str]:
@@ -262,8 +273,9 @@ class TechneMemoryStore:
                 name = REPLY_ROW
             else:
                 name = row.get("tool") or "tool"
-            # techne redacts credentials at this write.
-            record_observation(cfg, session, content, tool_name=name)
+            # techne redacts credentials at this write; a secret said in a
+            # sentence is taken out here first.
+            record_observation(cfg, session, secret.redact(content), tool_name=name)
         # A chat has no clear end, so the session is never closed here: the
         # checkpoint pass keeps its threads current and leaves it open.
         run_session_end(cfg, session, mode=MODE_CHECKPOINT)
@@ -565,15 +577,24 @@ class TechneMemoryStore:
         lower and is now at the top. Raises on failure; the tool reports it.
 
         The store is searched first, so saying the same thing twice never makes
-        a second row. No model is called."""
+        a second row. No model is called. A secret in the statement is not
+        kept: its value is replaced before the write (techne's redaction,
+        and memory/secret.py), and the result has "redacted": True."""
         return await asyncio.to_thread(self._remember, fact, speaker, conversation, owner)
 
     def _remember(
         self, fact: str, speaker: str | None, conversation: str | None, owner: str | None
     ) -> dict:
+        said = fact.strip()
+        fact = _no_secrets(said)
+        kept = self._remembered(fact, speaker, conversation, owner)
+        return {**kept, "redacted": True} if fact != said else kept
+
+    def _remembered(
+        self, fact: str, speaker: str | None, conversation: str | None, owner: str | None
+    ) -> dict:
         from techne.core import knowledge
 
-        fact = fact.strip()
         tag = speaker_tag(speaker)
         provenance = None
         if conversation:
@@ -629,10 +650,10 @@ class TechneMemoryStore:
         save. A failed lookup is logged and reads as no match, so a broken
         index costs a second row, not the person's statement."""
         from techne.core import knowledge, search
-        from techne.core.redaction import redact_credentials
 
-        # techne redacts credentials when it stores, so compare what it would keep.
-        want = _normal(redact_credentials(fact))
+        # Credentials are redacted before a row is stored, so compare what
+        # would be kept.
+        want = _normal(_no_secrets(fact))
         try:
             rows = search.search(
                 self.db_path,
@@ -673,8 +694,8 @@ class TechneMemoryStore:
         `weight` (low, medium or high). Returns {"id", "outcome"}: "saved" for
         a new row, "raised" when the same statement was kept lower and is now
         higher, "confirmed" when nothing about its weight changed, "lowered"
-        (only with `settle`), "refused" (id None) for a statement techne would
-        redact as a credential.
+        (only with `settle`), "refused" (id None) for a statement with a
+        credential in it (techne's redaction, and memory/secret.py).
 
         The store is checked first: `same_as` names the row the filter said
         this repeats, else the same words are looked for as in remember(). A
@@ -710,12 +731,11 @@ class TechneMemoryStore:
         settle: bool = False,
     ) -> dict:
         from techne.core import knowledge
-        from techne.core.redaction import redact_credentials
 
         fact = fact.strip()
         if weight not in _STEP_UP:
             raise ValueError(f"weight must be low, medium or high, not {weight!r}")
-        if redact_credentials(fact) != fact:
+        if _no_secrets(fact) != fact:
             return {"id": None, "outcome": "refused"}
         if own:
             said_by = [OWN_TAG, *(f"{FROM_TAG}{speaker_tag(p)[len(SPEAKER_TAG):]}" for p in people)]
@@ -772,6 +792,52 @@ class TechneMemoryStore:
             return {"id": new, "outcome": "confirmed"}
         lower = order.index(now) < order.index(was)
         return {"id": new, "outcome": "lowered" if lower else "raised"}
+
+    async def retire(
+        self, row_id: int, *, conversation: str, owner: str | None = None
+    ) -> dict:
+        """Take one row out of memory because it holds a secret (#316).
+        Returns {"id", "outcome"}: "retired", or "refused" when the row is
+        not one this may take: only a live row the remember tool saved in
+        `conversation`, which no pass of the filter has settled, can go.
+
+        The row is deleted, with the earlier revisions that say the same:
+        the words themselves must go, so nothing is kept behind a newer
+        row as it is for a change of weight. After it no read, search or
+        prompt returns the row. SQLite does not wipe a deleted row's bytes
+        from its file, and a replica keeps older copies, so this is not a
+        scrub: a secret that reached the store should still be changed.
+        The conversation's recorded lines are not touched here. Raises on
+        failure; the filter logs it."""
+        return await asyncio.to_thread(self._retire, row_id, conversation, owner)
+
+    def _retire(self, row_id: int, conversation: str, owner: str | None) -> dict:
+        from techne.core import knowledge
+        from techne.core.database import connect
+
+        conn = connect(self.db_path)
+        try:
+            head = conn.execute(
+                "SELECT content FROM knowledge WHERE id = ? AND type = 'fact' "
+                "AND superseded_by IS NULL AND origin_source = ? AND origin_session = ?",
+                (row_id, REMEMBER_SOURCE, session_id(conversation, owner)),
+            ).fetchone()
+            if head is None:
+                return {"id": row_id, "outcome": "refused"}
+            want = _normal(str(head[0]))
+            behind, look = [], [row_id]
+            while look:
+                older = conn.execute(
+                    "SELECT id, content FROM knowledge WHERE superseded_by = ?", (look.pop(),)
+                ).fetchall()
+                same = [int(row[0]) for row in older if _normal(str(row[1])) == want]
+                behind += same
+                look += same
+        finally:
+            conn.close()
+        for old in [*behind, row_id]:
+            knowledge.delete(self.db_path, old)
+        return {"id": row_id, "outcome": "retired"}
 
     async def known_to(
         self,

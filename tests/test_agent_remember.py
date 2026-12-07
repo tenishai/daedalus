@@ -34,6 +34,8 @@ class KeepingStore:
         self.kept.append(
             {"fact": fact, "speaker": speaker, "conversation": conversation, "owner": owner}
         )
+        if "password" in fact:
+            return {"id": len(self.kept), "outcome": "saved", "redacted": True}
         return {"id": len(self.kept), "outcome": "saved"}
 
 
@@ -115,6 +117,16 @@ async def test_a_store_that_fails_is_told_to_the_model_and_the_task_completes(tm
 
     assert task.state is TaskState.COMPLETED
     assert llm.calls[1][-1]["content"] == "tool error: disk is full"
+
+
+async def test_the_model_is_told_when_a_secret_was_left_out(tmp_path):
+    llm = ScriptedLLM(remember_call(fact="The printer password is hunter2!x."), "Kept.")
+    agent = make_agent(tmp_path, store=KeepingStore(), llm=llm)
+
+    await agent.handle_task(Task.from_text("remember the printer password is hunter2!x"))
+
+    told = llm.calls[1][-1]["content"]
+    assert told.startswith("Remembered. The password, key or token in it was left out")
 
 
 async def test_the_tool_is_not_offered_unless_the_bundle_asks(tmp_path):

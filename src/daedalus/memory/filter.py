@@ -15,6 +15,10 @@ here, in code, and no model is asked.
 The `memory.remember` tool and the lane share the work this way: the tool
 saves at once, so a person who asks hears that it is kept in the same turn;
 the lane reads the same lines afterwards and settles what that row weighs.
+
+One thing is taken out of memory here, and only one: a row the tool saved
+during the lines being read, when the model says it holds a secret and the
+row's own words name one (memory/secret.py). No older row can go this way.
 """
 
 from __future__ import annotations
@@ -28,10 +32,16 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from daedalus.memory.secret import names_a_secret
+
 log = logging.getLogger(__name__)
 
 LOW, MEDIUM, HIGH = "low", "medium", "high"
 WEIGHTS = (LOW, MEDIUM, HIGH)
+# What the model answers in place of a weight for a just-saved row that holds
+# a secret, and the store outcomes that are not a row kept.
+SECRET = "secret"
+NOT_KEPT = ("refused", "retired")
 
 # One question reads at most this many lines, the newest ones, and takes at
 # most this many things from them. A person's line and a reply are cut for the
@@ -127,7 +137,11 @@ A row marked "(saved just now)" was saved by the assistant during these \
 lines. It is not something said again, and that the assistant saved it does \
 not mean a person asked for it. Give its number in "same_as" with the weight \
 the person's own words call for: "high" only when they asked for it to be \
-kept, "medium" when they only said it about the work, "low" for small talk.
+kept, "medium" when they only said it about the work, "low" for small talk. \
+When such a row has a password, a passcode, a key, a token or another secret \
+written out in it, give its number in "same_as" with "weight": "secret": the \
+row is taken out of memory. "<redacted:...>" is where a secret was already \
+taken out; a row with only that in it is fine.
 
 Leave out: greetings and thanks; what a person asked the assistant to do just \
 now (a name, a draft, a summary, a status) when it tells nothing that will \
@@ -225,7 +239,7 @@ def parse(
     reply: str, lines: list[dict], known: list[dict] | None = None
 ) -> tuple[list[dict], bool]:
     """(keeps, readable) from the model's answer. Each keep is {"fact",
-    "weight", "speaker", "own", "people", "same_as", "settle"}.
+    "weight", "speaker", "own", "people", "same_as", "settle", "retire"}.
 
     The answer is checked, never trusted. A weight that is not one of the
     three drops the item. `speaker` and `people` are only ids that speak in
@@ -239,8 +253,10 @@ def parse(
     A row the remember tool saved during these lines ("new") is a person's
     statement: `settle` is set, so the store gives it this weight, and a
     sentence that says the same as such a row is that row, not a second one.
-    One row is answered for once. An answer that is not a JSON list keeps
-    nothing and reads as not readable."""
+    One row is answered for once. `retire` is set, and nothing else, when
+    the answer says such a row holds a secret and the row's words name one;
+    said of any other row, or of a new sentence, it keeps nothing. An answer
+    that is not a JSON list keeps nothing and reads as not readable."""
     found = _json_list(reply)
     if found is None:
         return [], False
@@ -297,6 +313,22 @@ def parse(
                 )
         if row is not None and row["id"] in answered:
             continue
+        if weight == SECRET:
+            if row is not None and row.get("new") and names_a_secret(row["content"]):
+                answered.add(row["id"])
+                keeps.append(
+                    {
+                        "fact": "",
+                        "weight": SECRET,
+                        "speaker": None,
+                        "own": False,
+                        "people": [],
+                        "same_as": row["id"],
+                        "settle": False,
+                        "retire": True,
+                    }
+                )
+            continue
         if row is not None and (not fact or row.get("new")):
             fact = row["content"]
         if not fact or weight not in WEIGHTS:
@@ -313,6 +345,7 @@ def parse(
                 "people": [person for person in people if person in speakers] if own else [],
                 "same_as": row["id"] if row is not None else None,
                 "settle": bool(row is not None and row.get("new")),
+                "retire": False,
             }
         )
     return keeps, True
@@ -339,13 +372,15 @@ async def read_conversation(
     """One pass over a recorded conversation: read the lines the filter has
     not seen, ask about them when a person said something, keep what comes
     back, and mark the conversation read up to there. `store` has
-    `unfiltered`, `known_to`, `keep` and `filtered` (protocols card).
+    `unfiltered`, `known_to`, `keep` and `filtered` (protocols card), and
+    may have `retire`: without it a row that holds a secret is left.
 
     Returns {"lines", "asked", "readable", "outcomes", "response"}: how many
     new lines there were, whether a model was asked, whether its answer could
     be read, the store's outcome for each thing kept, and the model's response
     (None when it was not asked). `room` is how many things may still be kept
-    today; what does not fit is left out. An answer that could not be read still marks
+    today; what does not fit is left out, and a row to take out always is.
+    An answer that could not be read still marks
     the lines read: the same lines would only fail the same way. A failed
     model call or write raises before the mark, so those lines are asked about
     again."""
@@ -362,7 +397,17 @@ async def read_conversation(
         )
         keeps, readable, response = await ask(llm, lines, agent=agent, known=known)
         result.update(asked=True, readable=readable, response=response)
-        for keep in keeps if room is None else keeps[: max(room, 0)]:
+        retire = getattr(store, "retire", None)
+        for keep in keeps:
+            if keep["retire"]:
+                if retire is not None:
+                    gone = await retire(keep["same_as"], conversation=conversation, owner=owner)
+                    result["outcomes"].append(gone["outcome"])
+                continue
+            if room is not None:
+                if room <= 0:
+                    continue
+                room -= 1
             kept = await store.keep(
                 keep["fact"],
                 weight=keep["weight"],
@@ -375,7 +420,7 @@ async def read_conversation(
                 settle=keep["settle"],
             )
             result["outcomes"].append(kept["outcome"])
-    saved = sum(outcome != "refused" for outcome in result["outcomes"])
+    saved = sum(outcome not in NOT_KEPT for outcome in result["outcomes"])
     await store.filtered(conversation, through, owner=owner, kept=saved)
     return result
 
@@ -540,7 +585,7 @@ class Lane:
                 waiting.again = self.clock() + self.due_seconds
             return
         outcomes = result["outcomes"]
-        kept = sum(outcome != "refused" for outcome in outcomes)
+        kept = sum(outcome not in NOT_KEPT for outcome in outcomes)
         response = result["response"]
         self.calls += 1 if result["asked"] else 0
         self.keeps += kept
@@ -550,7 +595,8 @@ class Lane:
             asked=result["asked"],
             readable=result["readable"],
             kept=kept,
-            refused=len(outcomes) - kept,
+            refused=outcomes.count("refused"),
+            retired=outcomes.count("retired"),
             input_tokens=getattr(response, "input_tokens", 0) or 0,
             output_tokens=getattr(response, "output_tokens", 0) or 0,
         )

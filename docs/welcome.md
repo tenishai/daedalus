@@ -180,7 +180,8 @@ and gateway issue-tracker tools; it needs those two blocks on.
   person said and who said it, each tool call with its arguments and result cut to a
   bounded length, and the reply. One techne session per conversation, kept open, with
   techne's threads kept current after every turn. techne redacts credentials at the
-  write. Nothing recorded this way leaves the agent, and recording makes no model call.
+  write, and the value of a secret said in a sentence ("the password is ...") is
+  taken out before it. Nothing recorded this way leaves the agent, and recording makes no model call.
   A failed write is logged and the task still completes. A Slack thread recorded this
   way continues after a restart however old it is: the transport reads it back from
   the store on its next reply, where the seven-day conversation journal alone forgets
@@ -193,7 +194,9 @@ and gateway issue-tracker tools; it needs those two blocks on.
   which conversation it was said in. The store is checked first: the same statement
   said again confirms the row it already has instead of adding another, and one kept
   as a lower-confidence guess is raised. Saving makes no model call, and there is no
-  queue and nothing to approve. List `memory.remember` in `tools.allow`, as for any
+  queue and nothing to approve. A password, key or token in the statement is left
+  out of what is kept, and the agent is told so. List `memory.remember` in
+  `tools.allow`, as for any
   tool. It is not offered while the agent answers a colleague. Reach for it when:
   people should be able to teach the agent in the conversation they are already in.
 - **`memory.weighted: true`** (with `memory.personal: techne`, off by default): the
@@ -228,7 +231,8 @@ and gateway issue-tracker tools; it needs those two blocks on.
   and stays one row. Nothing waits on the lane, a greeting costs no model call, and
   one agent asks at most 300 questions and keeps at most 200 rows a day. With
   `memory.remember` on as well, "remember this" still saves at once and the lane
-  settles what that row weighs. `memory.filter_model` names a smaller model for the
+  settles what that row weighs; when the row turns out to hold a secret, the lane
+  takes it out again, the one thing it ever removes. `memory.filter_model` names a smaller model for the
   lane on the agent's own endpoint and key; a very small model answers the question
   less reliably, so try it on your own conversations first. Turn `memory.weighted`
   on with it, so low rows are shown only to the person who said them. Reach for it

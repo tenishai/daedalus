@@ -74,6 +74,58 @@ async def test_a_statement_that_reads_as_a_credential_is_not_kept(store):
     assert _live(store) == []
 
 
+async def test_a_secret_said_in_a_sentence_never_reaches_the_store(store):
+    said = "the password for the label printer is Tr0ub4dor&3xyz, remember it"
+    # The tool call the model made is recorded too, its arguments as JSON.
+    called = 'arguments: {"fact": "the stockroom door passcode is 4821"}\nresult (ok): Kept.'
+    turn = [
+        {"kind": "person", "text": said, "speaker": "U1"},
+        {"kind": "tool", "tool": "memory.remember", "text": called},
+        {"kind": "reply", "text": "Ok."},
+    ]
+
+    await store.record_turn("c1", turn)
+    saved = await store.remember("The label printer password is Tr0ub4dor&3xyz.", speaker="U1")
+    kept = await store.keep(
+        "U1 said the label printer password is Tr0ub4dor&3xyz.", weight="high", speaker="U1"
+    )
+    plain = await store.remember("Lee owns the rota.", speaker="U1")
+
+    assert (saved["outcome"], saved["redacted"]) == ("saved", True)
+    assert kept == {"id": None, "outcome": "refused"}
+    assert "redacted" not in plain
+    assert _live(store)[0][0] == "The label printer password is <redacted:lowered-credential>"
+    files = store.db_path.parent.glob("techne.db*")
+    held = [path.read_bytes() for path in files]
+    assert not [1 for text in held if b"Tr0ub4dor" in text or b"passcode is 4821" in text]
+
+
+async def test_a_just_saved_row_is_taken_out_with_its_earlier_revisions(store):
+    # Plain words, so no pattern sees it: this is the row only a reader can tell.
+    secret = "The vault passphrase is open sesame."
+    await store.keep(secret, weight="low", speaker="U2", conversation="c0")
+    raised = await store.remember(secret, speaker="U1", conversation="c1", owner="sub")
+    other = await store.remember("Lee owns the rota.", speaker="U1", conversation="c1", owner="sub")
+    kept = await store.keep(FACT, weight="medium", speaker="U1", conversation="c1", owner="sub")
+
+    elsewhere = await store.retire(raised["id"], conversation="c2", owner="sub")
+    not_the_tools = await store.retire(kept["id"], conversation="c1", owner="sub")
+    gone = await store.retire(raised["id"], conversation="c1", owner="sub")
+    twice = await store.retire(raised["id"], conversation="c1", owner="sub")
+
+    assert raised["outcome"] == "raised"
+    assert [r["outcome"] for r in (elsewhere, not_the_tools, gone, twice)] == [
+        "refused",
+        "refused",
+        "retired",
+        "refused",
+    ]
+    with sqlite3.connect(f"file:{store.db_path}?mode=ro", uri=True) as db:
+        left = [row[0] for row in db.execute("select content from knowledge order by id")]
+    assert left == ["Lee owns the rota.", FACT]
+    assert other["id"] and await store.recall("vault passphrase") == []
+
+
 async def test_a_row_the_tool_just_saved_takes_the_weight_the_filter_gives_it(store):
     # The order a live turn has: the tool saves while the turn runs, and the
     # turn's lines are recorded when it ends.

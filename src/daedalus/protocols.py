@@ -88,8 +88,9 @@ class MemoryStore(Protocol):
     a completed task when the bundle says `memory.record_turns` (#192; the rows
     are daedalus.memory.turns.turn_rows),
     `remember(fact, *, speaker=None, conversation=None, owner=None) -> dict` with
-    "id" and "outcome" (saved, confirmed or raised), which the `memory.remember`
-    tool calls when the bundle says `memory.remember` (#316),
+    "id" and "outcome" (saved, confirmed or raised), and "redacted" when a
+    secret's value was left out, which the `memory.remember` tool calls when
+    the bundle says `memory.remember` (#316),
     `reading(query, *, speaker=None, k=5, always_chars=2000) -> dict` with
     "always", "person" and "hits", which the Agent calls in place of recall when
     the bundle says `memory.weighted` (#315; daedalus.memory.reading holds the
@@ -114,7 +115,11 @@ class MemoryStore(Protocol):
     owner=None, same_as=None, settle=False) -> dict` with "id" and "outcome", one
     weighted row after a check for the same statement, and
     `filtered(conversation, through, *, owner=None, kept=0) -> None`, which marks
-    how far the conversation was read."""
+    how far the conversation was read. A store may also have
+    `retire(row_id, *, conversation, owner=None) -> dict` with "id" and
+    "outcome" (retired or refused): the filter calls it to take out a row the
+    remember tool just saved in that conversation when it holds a secret;
+    without it the row is left."""
 
     async def recall(self, query: str, k: int = 5) -> list[str]: ...
 
