@@ -84,6 +84,21 @@ def test_run_verbose_prints_tool_trace(tmp_path, monkeypatch):
     assert "all done" in result.output
 
 
+def test_the_log_says_a_memory_tool_was_called_and_never_what_it_carried(capsys):
+    # Plain words: no pattern sees this one, so the line must not carry it.
+    from daedalus.cli import _print_event
+
+    fact = "The code phrase for the side gate is two blue herons."
+    _print_event({"type": "tool_call", "name": "memory.remember", "arguments": {"fact": fact}})
+    _print_event({"type": "tool_result", "name": "memory.lookup", "content": f"Kept: {fact}"})
+    _print_event({"type": "tool_call", "name": "files.read", "arguments": {"path": "notes.md"}})
+
+    out = capsys.readouterr().out
+    assert "herons" not in out
+    assert "[tool] → memory.remember (" in out and "[tool] ← (" in out
+    assert "notes.md" in out
+
+
 def test_run_on_a_non_bundle_is_a_clean_error(tmp_path):
     result = CliRunner().invoke(main, ["run", str(tmp_path), "-m", "hi"])
     assert result.exit_code != 0

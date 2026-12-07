@@ -14,6 +14,7 @@ from daedalus.llm import LLMError
 from daedalus.memory.secret import redact
 from daedalus.scaffold import create_bundle
 from daedalus.task import TaskState
+from daedalus.tools.memory import LOOKUP_TOOL, REMEMBER_TOOL
 from daedalus.transports.cli import CliApprover, CliTransport, run_once
 
 
@@ -117,6 +118,14 @@ _OPERATOR_GATE_EVENTS = frozenset(
 )
 
 
+#: What these two carry is the agent's memory itself: what a person asked it
+#: to keep, and what it kept. A secret in plain words has no shape a pattern
+#: sees, and the memory filter can take it out of the store but not out of a
+#: log line already written. So the log says the call happened and how long
+#: its text was, never the text (#316).
+_MEMORY_TOOLS = frozenset({REMEMBER_TOOL, LOOKUP_TOOL})
+
+
 def _print_event(event: dict) -> None:
     kind = event["type"]
     if kind == "tools_offered":
@@ -125,9 +134,14 @@ def _print_event(event: dict) -> None:
     elif kind == "tool_call":
         # The log outlives the conversation and is read by more people (#316).
         said = redact(json.dumps(event["arguments"]))
+        if event["name"] in _MEMORY_TOOLS:
+            said = f"({len(said)} characters, not logged)"
         click.echo(f"  [tool] → {event['name']} {_short(said)}")
     elif kind == "tool_result":
-        click.echo(f"  [tool] ← {_short(redact(event['content']))}")
+        said = redact(event["content"])
+        if event.get("name") in _MEMORY_TOOLS:
+            said = f"({len(said)} characters, not logged)"
+        click.echo(f"  [tool] ← {_short(said)}")
     elif kind == "reasoning":
         click.echo(f"  [think] {_short(event['text'])}")
     elif kind == "salvage":

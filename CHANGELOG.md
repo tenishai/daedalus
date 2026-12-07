@@ -63,6 +63,9 @@ Issue and pull request numbers all refer to this repository, written in full.
   a secret. A password made of plain words, or a secret called by another
   word, is not seen by it; with `memory.filter` on, the lane's reader is the
   second net for those.
+  The process log never prints what `memory.remember` or `memory.lookup`
+  carried, only that the call happened and how long its text was: a line
+  already written to a log is one no later pass can take back.
 - **`memory.lookup`: the agent can look up an earlier conversation by topic and
   date** (issue #315, item 5). With `memory.personal: techne`, `memory.lookup: true`
   and `memory.lookup` in `tools.allow`, the model is offered one tool,
