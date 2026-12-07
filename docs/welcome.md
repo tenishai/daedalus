@@ -175,6 +175,16 @@ and gateway issue-tracker tools; it needs those two blocks on.
   memory at every load; nothing is written to the volume. Recalled rows keep their date
   and `file:line` anchor. Reach for it when: the agent should answer from the operator's
   own past sessions. Needs the `diary` extra; `daedalus guide diary` walks through it.
+- **`memory.record_turns: true`** (with `memory.personal: techne`, off by default): after
+  each completed task the agent writes that turn into its own techne store: what each
+  person said and who said it, each tool call with its arguments and result cut to a
+  bounded length, and the reply. One techne session per conversation, kept open, with
+  techne's threads kept current after every turn. techne redacts credentials at the
+  write. Nothing recorded this way leaves the agent, and recording makes no model call.
+  A failed write is logged and the task still completes. Nothing reads these rows back
+  into the prompt yet, and the seven-day conversation journal is still written. Reach
+  for it when: the agent should keep a record of its conversations that outlives the
+  journal.
 - **`memory.revision: operator`** (opt-in): a background pass where the agent's model
   judges techne's contradiction candidates. A correction the operator taught is promoted;
   one a colleague asserted is promoted only at two agrees (the asserter counts as one, and

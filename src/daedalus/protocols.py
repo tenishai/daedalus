@@ -83,7 +83,10 @@ class Transport(Protocol):
 class MemoryStore(Protocol):
     """Optional, so never annotated here (an annotated member is required by
     isinstance): `recall_hits(query, k) -> list[dict]` with "content" and "source",
-    and `publish() -> dict`, which the Agent calls once at task end (#228)."""
+    `publish() -> dict`, which the Agent calls once at task end (#228), and
+    `record_turn(conversation, rows, *, owner=None)`, which the Agent calls after
+    a completed task when the bundle says `memory.record_turns` (#192; the rows
+    are daedalus.memory.turns.turn_rows)."""
 
     async def recall(self, query: str, k: int = 5) -> list[str]: ...
 

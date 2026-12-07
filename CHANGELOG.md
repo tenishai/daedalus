@@ -16,6 +16,23 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ### Added
 
+- **`memory.record_turns` writes every completed turn into the agent's techne store**
+  (issue #192, first step). With `memory.personal: techne` and `record_turns: true`, a
+  completed task adds one techne observation per event of that turn: each message a
+  person sent since the last reply (`user_prompt`, with a first line `speaker: <id>`
+  when the speaker is known), each tool call under the tool's name (arguments cut at
+  1,000 characters, the result at 2,000, 40 calls a turn), and the reply
+  (`assistant_reply`). A conversation is one techne session, `daedalus:<context id>`,
+  with a digest of the verified caller in the id when there is one, so two callers that
+  reuse a context id do not share a record. The session is never closed; a checkpoint
+  pass after each turn keeps its threads current. That path runs with no sync adapter,
+  no reflection and the heuristic thread detector, so a conversation is never queued
+  to leave the agent and recording never calls a model. techne redacts credentials at
+  the write. A failed write is logged, traced as `turn_record_error`, and the task
+  still completes. Off by default, and refused at load without `personal: techne`.
+  `journal.db` is still written and nothing reads the new rows into a prompt yet; both
+  change when the agent reads its record back from the store. A resumed task is not
+  recorded, as it is not journaled.
 - **`tools.on_truncated`** (`reply`, `fail` or `continue`, default `reply`): what a reply
   cut off by `max_tokens` with no tool call becomes on the litellm engine. `reply` keeps
   today's behaviour; `fail` makes it a FAILED task with reason 702 so a caller can't take it

@@ -670,6 +670,19 @@
           "title": "Recall Sources",
           "type": "array"
         },
+        "record_turns": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Record Turns",
+          "default": false
+        },
         "team": {
           "const": "none",
           "default": "none",

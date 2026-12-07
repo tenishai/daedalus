@@ -598,6 +598,11 @@ class MemorySpec(_WarnExtra):
     # recall.allowed_sources in memory at every load; nothing is written to the volume.
     # Empty (the default) = whatever the techne home's own config.yaml allows.
     recall_sources: list[str] = Field(default_factory=list)
+    # Record every completed turn in the store (#192): each person's message with
+    # who sent it, each tool call and the reply, under one techne session per
+    # conversation. Off by default. Needs `personal: techne`; with no store it
+    # would do nothing, so that pairing is rejected below.
+    record_turns: bool = False
     # Reserved (#111): only "none" is accepted. "outbox" used to validate and do
     # nothing, because the team sync outbox (docs/design.md section 7) was never
     # built; it is rejected below rather than silently ignored.
@@ -621,6 +626,16 @@ class MemorySpec(_WarnExtra):
                 "`team: none`"
             )
         return value
+
+    @model_validator(mode="after")
+    def _record_turns_needs_a_store(self):
+        if self.record_turns and self.personal != "techne":
+            raise ValueError(
+                "memory.record_turns is on but memory.personal is "
+                f"{self.personal!r}, so there is no store to record into; set "
+                "`personal: techne` or remove `record_turns`"
+            )
+        return self
 
     @model_validator(mode="after")
     def _validate_revision(self):

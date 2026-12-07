@@ -49,6 +49,7 @@ from daedalus.memory.teach import (
     teach_authorized,
 )
 from daedalus.memory.tooling import apply_tool
+from daedalus.memory.turns import TurnTools, current_turn_tools, turn_rows
 from daedalus.protocols import (
     LLM,
     Approver,
@@ -232,10 +233,12 @@ _ROOM_EMAIL = re.compile(r"[^\s<>()@]+@[^\s<>()@]+\.[^\s<>()@]+")
 _ROOM_EMAIL_MAX = 254
 
 
-def _label_room_sender(task: Task, operator_subs: tuple[str, ...]) -> None:
+def _label_room_sender(task: Task, operator_subs: tuple[str, ...]) -> str | None:
     """Label the newest turn with who sent it from the room's chat
     (Message.sender_label), so a rule that names people holds there as it does
-    in Slack and the model knows whose question it is answering.
+    in Slack and the model knows whose question it is answering. Returns the
+    believed email, or None: it is the room's stable id for the person, which a
+    recorded turn keeps as its speaker (#192).
 
     The key is taken off the task whoever sent it, and believed only on a task
     whose verified sub is on the operator allowlist (teach_authorized): the
@@ -246,16 +249,19 @@ def _label_room_sender(task: Task, operator_subs: tuple[str, ...]) -> None:
 
     raw = task.metadata.pop(ROOM_SENDER_KEY, None)
     if not isinstance(raw, dict) or not teach_authorized(task, operator_subs):
-        return
+        return None
     email = raw.get("email")
     if not isinstance(email, str) or len(email) > _ROOM_EMAIL_MAX:
-        return
+        return None
     email = email.strip()
     if not _ROOM_EMAIL.fullmatch(email) or not task.history:
-        return
+        return None
     newest = task.history[-1]
-    if newest.role == "user" and not newest.sender_label:
+    if newest.role != "user":
+        return None
+    if not newest.sender_label:
         newest.sender_label = f"<{email}>, in the room's chat"
+    return email
 
 
 def _with_inbound_note(messages: list[dict], asker: str | None) -> list[dict]:
@@ -436,6 +442,9 @@ class Agent:
         recorder = current_recorder.get()
         if recorder is not None:
             recorder.observe(event)
+        turn_tools = current_turn_tools.get()
+        if turn_tools is not None:
+            turn_tools.observe(event)
         self.events.publish(event)
         if self.on_event is not None:
             self.on_event(event)
@@ -879,7 +888,7 @@ class Agent:
         # the identical gap; both ends are fixed.
         current_delegation_depth.set(_inbound_depth(task, DEPTH_KEY))
         current_consult_asker.set(_inbound_asker(task, ASKED_BY_KEY))
-        _label_room_sender(task, self.operator_subs)
+        room_sender = _label_room_sender(task, self.operator_subs)
         # A BACKGROUND TASK SPAWNED BELOW THIS LINE INHERITS THE DEPTH, because
         # asyncio.create_task copies the current context (#40 r1 Nit, filed as
         # daedalus#42). _start_revision_pass does exactly that, and its own ask
@@ -927,12 +936,16 @@ class Agent:
         # What the reply was built from, for post_draft hooks that ask for it (#268).
         recorder = RunRecorder(self.engine_name, self.model_resolution.id)
         token = current_recorder.set(recorder)
+        # The turn's tool calls, kept only when the turn will be recorded (#192).
+        turn_tools = TurnTools() if self._records_turns() else None
+        tools_token = current_turn_tools.set(turn_tools)
         try:
             result = await self._loop(
                 task, self._messages(task, recalled, notices=pre.notices)
             )
         finally:
             current_recorder.reset(token)
+            current_turn_tools.reset(tools_token)
         record = recorder.record()
         _log_usage(record)
         # One per task, after the recorder is reset, so the record never sees
@@ -975,7 +988,39 @@ class Agent:
                 error = str(exc)
             if error:
                 self._emit("journal_error", error=error)
+            if turn_tools is not None:
+                # A colleague's ask has no person behind it; the asking agent's
+                # name is what the caller said, not a verified identity.
+                asker = current_consult_asker.get()
+                await self._record_turn(
+                    result, turn_tools, room_sender or (f"agent:{asker}" if asker else None)
+                )
         return result
+
+    def _records_turns(self) -> bool:
+        """The bundle asked for turns to be recorded and the store can (#192)."""
+        return bool(
+            self.bundle.spec.memory.record_turns
+            and getattr(self.memory, "record_turn", None) is not None
+        )
+
+    async def _record_turn(self, task: Task, tools: TurnTools, speaker: str | None) -> None:
+        """Hand the store the turn that just completed (#192): what people said
+        since the last reply, this task's tool calls, and the reply. Best-effort
+        like the journal: the task already succeeded, and a memory failure is
+        logged and traced, never raised."""
+        try:
+            rows = turn_rows(task, tools, speaker=speaker)
+            if not rows:
+                return
+            await self.memory.record_turn(
+                task.context_id or task.id, rows, owner=task.metadata.get(VERIFIED_SUB_KEY)
+            )
+        except Exception as exc:
+            log.warning("recording the turn failed; the task completed", exc_info=True)
+            self._emit("turn_record_error", error=str(exc))
+            return
+        self._emit("turn_recorded", rows=len(rows))
 
     def _journal_conversation(self, task: Task) -> str | None:
         """Append the completed conversation to the journal the learnings

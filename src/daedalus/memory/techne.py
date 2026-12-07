@@ -8,6 +8,7 @@ publish — a broken memory backend must never take the agent down.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from pathlib import Path
 
@@ -15,6 +16,24 @@ log = logging.getLogger(__name__)
 
 # techne.api.recall only slices its result to `limit`; this keeps all of it.
 _ALL_ROWS = 1000
+
+# techne's observations have a tool_name and no speaker field (techne#865), so a
+# recorded turn (#192) says who spoke in the names below and, for a person, in a
+# first line of the content.
+PERSON_ROW = "user_prompt"
+REPLY_ROW = "assistant_reply"
+SPEAKER_PREFIX = "speaker: "
+
+
+def session_id(conversation: str, owner: str | None = None) -> str:
+    """The techne session one conversation is recorded under. techne stores the
+    id verbatim and asks the caller to namespace it. The verified sub rides in
+    as a fixed-length digest for the reason the journal keys on it (#212): the
+    contextId is the caller's choice, so without it another sub could reuse the
+    id and write into this caller's conversation."""
+    if not owner:
+        return f"daedalus:{conversation}"
+    return f"daedalus:{hashlib.sha256(owner.encode()).hexdigest()[:16]}:{conversation}"
 
 
 class TechneMemoryStore:
@@ -29,6 +48,11 @@ class TechneMemoryStore:
     techne's config comes from `home` when given (the bundle's memory.home), else
     from TECHNE_HOME, as for any techne process. `use_vectors` applies to this
     agent's own knowledge search, as before #228.
+
+    record_turn() = one techne session per conversation, one observation per
+    person's message, tool call and reply, then techne's checkpoint pass (#192).
+    The Agent calls it after a completed task when the bundle says
+    `memory.record_turns: true`.
     """
 
     def __init__(
@@ -63,6 +87,55 @@ class TechneMemoryStore:
                 name for name in self.recall_sources if name not in allowed
             ]
         return cfg
+
+    def _capture_config(self):
+        """techne's config for recording a turn, changed in memory only. Recording
+        calls no model and sends nothing out of this store: reflection and the
+        model-backed thread detector stay off whatever the home's config.yaml
+        says, and with no sync adapter techne queues no thread summary for
+        another store. `standalone` is the name techne has for a host that is
+        not a coding tool."""
+        cfg = self._config()
+        cfg.platform = "standalone"
+        cfg.sync.adapter = "noop"
+        cfg.reflect.enabled = False
+        cfg.threads.detector = "heuristic"
+        cfg.threads.summarizer = "heuristic"
+        return cfg
+
+    async def record_turn(
+        self, conversation: str, rows: list[dict], *, owner: str | None = None
+    ) -> None:
+        """Record one turn (daedalus.memory.turns.turn_rows) under the
+        conversation's techne session. Raises on failure; the Agent reports it
+        and the task still completes."""
+        await asyncio.to_thread(self._record_turn, conversation, rows, owner)
+
+    def _record_turn(self, conversation: str, rows: list[dict], owner: str | None) -> None:
+        from techne.core.state import record_observation
+        from techne.lifecycle import (
+            MODE_CHECKPOINT,
+            init_session_for_external_id,
+            run_session_end,
+        )
+
+        cfg = self._capture_config()
+        session = init_session_for_external_id(cfg, session_id(conversation, owner))
+        for row in rows:
+            content = row["text"]
+            if row["kind"] == "person":
+                name = PERSON_ROW
+                if row.get("speaker"):
+                    content = f"{SPEAKER_PREFIX}{row['speaker']}\n{content}"
+            elif row["kind"] == "reply":
+                name = REPLY_ROW
+            else:
+                name = row.get("tool") or "tool"
+            # techne redacts credentials at this write.
+            record_observation(cfg, session, content, tool_name=name)
+        # A chat has no clear end, so the session is never closed here: the
+        # checkpoint pass keeps its threads current and leaves it open.
+        run_session_end(cfg, session, mode=MODE_CHECKPOINT)
 
     async def recall_hits(self, query: str, k: int = 5) -> list[dict]:
         """Up to k of this agent's memories, then up to k hits from other stores, as
