@@ -1,0 +1,111 @@
+"""TechneMemoryStore for the memory filter (#316): what it kept is one row at
+the weight it was given, a thing said again goes one step up and never makes a
+second row, and the store says how far each conversation was read."""
+
+import sqlite3
+
+import pytest
+
+pytest.importorskip("techne.api", reason="needs techne 0.19.1 or later")
+
+from daedalus.memory.techne import TechneMemoryStore, session_id  # noqa: E402
+
+FACT = "U1 said on 2026-03-02 that the deploy freeze starts on Thursday at 5pm."
+TURN = [
+    {"kind": "person", "text": "the freeze starts Thursday at 5pm", "speaker": "U1"},
+    {"kind": "tool", "tool": "search", "text": "{}"},
+    {"kind": "reply", "text": "Noted."},
+]
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch):
+    monkeypatch.setenv("TECHNE_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("standalone: true\n")
+    from techne.core.database import init_db
+
+    init_db(tmp_path / "techne.db")
+    return TechneMemoryStore(home=tmp_path, use_vectors=False)
+
+
+def _live(store):
+    with sqlite3.connect(f"file:{store.db_path}?mode=ro", uri=True) as db:
+        return db.execute(
+            "select content, tags, confidence, source, origin_session from knowledge "
+            "where superseded_by is null order by id"
+        ).fetchall()
+
+
+async def test_a_kept_statement_is_one_row_at_its_weight_naming_who_said_it(store):
+    kept = await store.keep(FACT, weight="medium", speaker="U1", conversation="c1", owner="sub")
+
+    assert kept["outcome"] == "saved"
+    assert _live(store) == [(FACT, "speaker:U1", "medium", "conversation", session_id("c1", "sub"))]
+
+
+async def test_said_again_it_goes_one_step_up_and_stays_one_row(store):
+    first = await store.keep(FACT, weight="low", speaker="U1", conversation="c1")
+
+    again = await store.keep("x", weight="low", speaker="U1", conversation="c2", same_as=first["id"])
+    third = await store.keep(FACT, weight="low", speaker="U2", conversation="c3")
+    fourth = await store.keep(FACT, weight="low", speaker="U2", conversation="c4")
+
+    assert [k["outcome"] for k in (again, third, fourth)] == ["raised", "raised", "confirmed"]
+    assert _live(store) == [
+        (FACT, "speaker:U1,speaker:U2", "high", "conversation", session_id("c3"))
+    ]
+
+
+async def test_the_agents_own_conclusion_is_marked_as_its_own(store):
+    own = "I concluded on 2026-03-02 that the config push caused the errors."
+
+    await store.keep(own, weight="medium", own=True, people=["U1", "U2"], conversation="c1")
+
+    assert _live(store) == [(own, "own,from:U1,from:U2", "medium", "agent", session_id("c1"))]
+
+
+async def test_a_statement_that_reads_as_a_credential_is_not_kept(store):
+    token = "ghp_" + "a1B2" * 9
+    kept = await store.keep(f"U1 said the deploy token is {token}", weight="high", speaker="U1")
+
+    assert kept == {"id": None, "outcome": "refused"}
+    assert _live(store) == []
+
+
+async def test_a_row_the_tool_just_saved_takes_the_weight_the_filter_gives_it(store):
+    await store.record_turn("c1", TURN, owner="sub")
+    since = (await store.unfiltered("c1", owner="sub"))["lines"][0]["when"]
+    older = await store.keep(FACT, weight="high", speaker="U1")
+    saved = await store.remember("The freeze starts Thursday at 5pm.", speaker="U1", conversation="c1")
+
+    known = {row["id"]: row for row in await store.known_to(["U1"], since=since)}
+    settled = await store.keep(
+        "x", weight="medium", speaker="U1", conversation="c1", same_as=saved["id"], settle=True
+    )
+
+    assert known[saved["id"]].get("new") is True
+    assert "new" not in known[older["id"]]
+    assert settled["outcome"] == "lowered"
+    assert ("The freeze starts Thursday at 5pm.", "speaker:U1", "medium") in [
+        row[:3] for row in _live(store)
+    ]
+
+
+async def test_the_store_says_how_far_a_conversation_was_read(store):
+    await store.record_turn("c1", TURN, owner="sub")
+
+    new = await store.unfiltered("c1", owner="sub")
+    await store.filtered("c1", new["through"], owner="sub", kept=1)
+    nothing = await store.unfiltered("c1", owner="sub")
+    await store.record_turn("c1", [{"kind": "person", "text": "and Friday?", "speaker": "U2"}])
+    await store.record_turn(
+        "c1", [{"kind": "person", "text": "and Friday?", "speaker": "U2"}], owner="sub"
+    )
+    grown = await store.unfiltered("c1", owner="sub")
+
+    assert [(line["role"], line["who"], line["text"]) for line in new["lines"]] == [
+        ("user", "U1", "the freeze starts Thursday at 5pm"),
+        ("agent", None, "Noted."),
+    ]
+    assert nothing == {"lines": [], "through": None}
+    assert [(line["who"], line["text"]) for line in grown["lines"]] == [("U2", "and Friday?")]

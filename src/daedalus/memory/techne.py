@@ -667,20 +667,34 @@ class TechneMemoryStore:
         conversation: str | None = None,
         owner: str | None = None,
         same_as: int | None = None,
+        settle: bool = False,
     ) -> dict:
         """Keep one thing the filter took from a conversation (#316), at
         `weight` (low, medium or high). Returns {"id", "outcome"}: "saved" for
         a new row, "raised" when the same statement was kept lower and is now
-        one step higher, "confirmed" when it was already at the top, "refused"
-        (id None) for a statement techne would redact as a credential.
+        higher, "confirmed" when nothing about its weight changed, "lowered"
+        (only with `settle`), "refused" (id None) for a statement techne would
+        redact as a credential.
 
         The store is checked first: `same_as` names the row the filter said
         this repeats, else the same words are looked for as in remember(). A
-        statement said again never makes a second row. `own` marks the
-        agent's own conclusion; `people` are the ids it rests on. Raises on
-        failure; the filter logs it. No model is called."""
+        statement said again never makes a second row, and goes one step up.
+        `settle` says the `same_as` row was saved by the remember tool in the
+        lines just read: it is not a repeat, and the row takes `weight` as it
+        is, up or down. `own` marks the agent's own conclusion; `people` are
+        the ids it rests on. Raises on failure; the filter logs it. No model
+        is called."""
         return await asyncio.to_thread(
-            self._keep, fact, weight, speaker, own, people or [], conversation, owner, same_as
+            self._keep,
+            fact,
+            weight,
+            speaker,
+            own,
+            people or [],
+            conversation,
+            owner,
+            same_as,
+            settle,
         )
 
     def _keep(
@@ -693,6 +707,7 @@ class TechneMemoryStore:
         conversation: str | None,
         owner: str | None,
         same_as: int | None,
+        settle: bool = False,
     ) -> dict:
         from techne.core import knowledge
         from techne.core.redaction import redact_credentials
@@ -718,6 +733,7 @@ class TechneMemoryStore:
             row = knowledge.get(self.db_path, same_as)
             if row and row.get("type") == "fact" and row.get("superseded_by") is None:
                 kept = row
+        settle = settle and kept is not None
         if kept is None:
             kept = self._same_fact(fact)
         if kept is None:
@@ -733,49 +749,62 @@ class TechneMemoryStore:
             return {"id": new, "outcome": "saved"}
         tags = _tags(kept.get("tags"))
         added = [tag for tag in said_by if tag not in tags]
-        top = kept.get("confidence") == "high"
-        if top and not added:
+        was = kept.get("confidence")
+        now = weight if settle else _STEP_UP.get(was, "medium")
+        if now == was and not added:
             knowledge.reaffirm(self.db_path, kept["id"])
             return {"id": kept["id"], "outcome": "confirmed"}
-        # As in remember(): techne cannot raise a row or add a tag in place, so
-        # the row becomes a new revision and the old one stays behind it. The
-        # row keeps the source it was first kept under.
+        # As in remember(): techne cannot change a row's weight or add a tag in
+        # place, so the row becomes a new revision and the old one stays
+        # behind it. The row keeps the source it was first kept under.
         new = knowledge.store(
             self.db_path,
             kept["content"],
             type="fact",
             tags=",".join(tags + added),
-            confidence=_STEP_UP.get(kept.get("confidence"), "medium"),
+            confidence=now,
             source=kept.get("source") or source,
             provenance=provenance,
             supersedes=[kept["id"]],
         )
-        return {"id": new, "outcome": "confirmed" if top else "raised"}
+        order = ("low", "medium", "high")
+        if now == was or was not in order:
+            return {"id": new, "outcome": "confirmed"}
+        lower = order.index(now) < order.index(was)
+        return {"id": new, "outcome": "lowered" if lower else "raised"}
 
-    async def known_to(self, speakers: list[str]) -> list[dict]:
+    async def known_to(self, speakers: list[str], *, since: str | None = None) -> list[dict]:
         """What memory already holds from `speakers`, as {"id", "content"}: each
         person's heaviest rows, then the rows read in every prompt. The filter
-        shows them with its question, so a thing said again is recognised.
-        Never raises: a failed read is logged and comes back empty."""
+        shows them with its question, so a thing said again is recognised. A
+        row the remember tool saved at or after `since` (a recorded line's
+        time) also has "new": True; the filter settles what it weighs. Never
+        raises: a failed read is logged and comes back empty."""
         try:
-            return await asyncio.to_thread(self._known_to, speakers)
+            return await asyncio.to_thread(self._known_to, speakers, since)
         except Exception:
             log.warning("reading what memory holds for the filter failed", exc_info=True)
             return []
 
-    def _known_to(self, speakers: list[str]) -> list[dict]:
+    def _known_to(self, speakers: list[str], since: str | None) -> list[dict]:
+        from techne.core import knowledge
+
         if not self.db_path.exists():
             return []
         seen: set[int] = set()
         rows: list[dict] = []
-        for speaker in speakers:
-            for row in self._told_by(speaker, seen):
-                seen.add(row["id"])
-                rows.append({"id": row["id"], "content": row["content"]})
-        for row in self._always(2000):
-            if row["id"] not in seen:
-                seen.add(row["id"])
-                rows.append({"id": row["id"], "content": row["content"]})
+        found = [row for speaker in speakers for row in self._told_by(speaker, seen)]
+        for row in found + self._always(2000):
+            if row["id"] in seen:
+                continue
+            seen.add(row["id"])
+            known = {"id": row["id"], "content": row["content"]}
+            if since:
+                whole = knowledge.get(self.db_path, row["id"]) or {}
+                made = str(whole.get("created_at") or "")
+                if whole.get("source") == REMEMBER_SOURCE and made >= since[:19]:
+                    known["new"] = True
+            rows.append(known)
         return rows
 
     async def unfiltered(self, conversation: str, *, owner: str | None = None) -> dict:

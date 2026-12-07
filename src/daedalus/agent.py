@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatch
 from pathlib import Path
 
-from daedalus.bundle import Bundle, BundleError, unmet_requirements
+from daedalus.bundle import Bundle, BundleError, ThinkingSpec, unmet_requirements
 from daedalus.enforcement import Enforcement
 from daedalus.engines.base import Engine, EngineTurn
 from daedalus.engines.litellm import (
@@ -50,7 +50,7 @@ from daedalus.memory.teach import (
     teach_authorized,
 )
 from daedalus.memory.tooling import apply_tool
-from daedalus.memory.turns import TurnTools, current_turn_tools, turn_rows
+from daedalus.memory.turns import TOOL, TurnTools, current_turn_tools, turn_rows
 from daedalus.protocols import (
     LLM,
     Approver,
@@ -360,6 +360,7 @@ class Agent:
             raise BundleError(f"engine.claude_code.cwd {cwd!r} is not a directory")
         self.operator_subs = self._operator_subs_from_spec()
         self.enforcement = Enforcement.load(bundle.path / "tools", self._tool_overlay_dir())
+        llm_given = llm is not None
         if llm is None:
             import os
 
@@ -379,6 +380,7 @@ class Agent:
             )
         self.llm = llm
         self.memory = memory if memory is not None else self._memory_from_spec()
+        self._filter_lane = self._filter_lane_from_spec(given=llm_given)
         self.tools = tools if tools is not None else self._tools_from_spec()
         # At load whenever it is set, not only when a root uses {workspace}: the Claude
         # Code engine runs in the workspace too (Prudence on PR 248).
@@ -1082,6 +1084,47 @@ class Agent:
             self._emit("turn_record_error", error=str(exc))
             return
         self._emit("turn_recorded", rows=len(rows))
+        # The reply is sent and the turn is in the store: tell the filter's
+        # lane the conversation grew (#316). A colleague's ask has no person
+        # behind it, so it is not read.
+        if self._filter_lane is not None and not (speaker or "").startswith("agent:"):
+            said = sum(row["kind"] != TOOL for row in rows)
+            self._filter_lane.note(
+                task.context_id or task.id, owner=task.metadata.get(VERIFIED_SUB_KEY), lines=said
+            )
+
+    def _filter_lane_from_spec(self, *, given: bool):
+        """The lane that reads recorded conversations for what to keep (#316),
+        or None: the bundle did not ask (`memory.filter`), turns are not
+        recorded, or the store cannot keep by weight. It asks the agent's own
+        model with thinking off and a short answer, or `memory.filter_model`
+        on the same endpoint; a client handed to the Agent is used as it is."""
+        memory = self.bundle.spec.memory
+        if not memory.filter or not self._records_turns():
+            return None
+        if any(
+            getattr(self.memory, name, None) is None
+            for name in ("unfiltered", "known_to", "keep", "filtered")
+        ):
+            return None
+        from daedalus.memory.filter import ANSWER_TOKENS, Lane
+
+        llm = self.llm
+        if memory.filter_model or not given:
+            import os
+
+            from daedalus.llm import LiteLLMClient
+
+            model = self.bundle.spec.model
+            llm = LiteLLMClient(
+                memory.filter_model or model.id,
+                max_tokens=ANSWER_TOKENS,
+                api_base=model.api_base,
+                api_key=os.environ.get(model.api_key_env) if model.api_key_env else None,
+                timeout=model.request_timeout,
+                thinking=ThinkingSpec(mode="off"),
+            )
+        return Lane(self.memory, llm, agent=self.bundle.spec.name, emit=self._emit)
 
     def _journal_conversation(self, task: Task) -> str | None:
         """Append the completed conversation to the journal the learnings
@@ -2007,6 +2050,11 @@ class Agent:
             try:
                 await closer()
             except Exception:  # teardown must never mask the real work
+                pass
+        if self._filter_lane is not None:
+            try:
+                await self._filter_lane.aclose()
+            except Exception:
                 pass
 
     def _colleagues_for_revision(self):

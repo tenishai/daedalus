@@ -620,6 +620,18 @@ class MemorySpec(_WarnExtra):
     # `tools.allow` still decides whether the model sees the tool. Needs
     # `personal: techne`.
     lookup: bool = False
+    # Read each recorded conversation in the background after the reply is sent
+    # and keep what is worth keeping, by weight (#316): what a person asked to
+    # be kept or said again is high, what was said about the work is medium,
+    # small talk is low and only ever shown to the person who said it. Nothing
+    # is dropped for being small. A row the `remember` tool saved in those
+    # lines takes the weight the lines call for. Off by default. Needs
+    # `personal: techne` and `record_turns`.
+    filter: bool = False
+    # The model the filter asks, as a litellm model id on the same endpoint and
+    # key as `model`. Absent (the default) = the agent's own model. The answer
+    # is a short list, so a smaller model of the same family is usually enough.
+    filter_model: str | None = None
     # Reserved (#111): only "none" is accepted. "outbox" used to validate and do
     # nothing, because the team sync outbox (docs/design.md section 7) was never
     # built; it is rejected below rather than silently ignored.
@@ -681,6 +693,16 @@ class MemorySpec(_WarnExtra):
                 "memory.lookup is on but memory.personal is "
                 f"{self.personal!r}, so there is no store to look in; set "
                 "`personal: techne` or remove `lookup`"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _filter_needs_recorded_turns(self):
+        if self.filter and not (self.personal == "techne" and self.record_turns):
+            raise ValueError(
+                "memory.filter is on but the agent does not record its turns, so "
+                "there is nothing for it to read; set `personal: techne` and "
+                "`record_turns: true`, or remove `filter`"
             )
         return self
 

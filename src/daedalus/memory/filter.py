@@ -6,16 +6,29 @@ does each thing weigh? Most things that say something are kept. Nothing is
 dropped for being small talk; it is kept at low weight, for the person who
 said it.
 
-This file is the question and the reading of its answer. It knows no store
-and no model: the Agent hands it lines and a client, and gives what comes
-back to a store that has `keep` (protocols card). A turn with nothing in it
-(a greeting, thanks) is seen here, in code, and no model is asked.
+This file is the question, the reading of its answer, and the lane that asks
+it in the background. It imports no store and no model: the Agent hands it a
+store that has `unfiltered`, `known_to`, `keep` and `filtered` (protocols
+card) and a client. A turn with nothing in it (a greeting, thanks) is seen
+here, in code, and no model is asked.
+
+The `memory.remember` tool and the lane share the work this way: the tool
+saves at once, so a person who asks hears that it is kept in the same turn;
+the lane reads the same lines afterwards and settles what that row weighs.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import json
+import logging
 import re
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+log = logging.getLogger(__name__)
 
 LOW, MEDIUM, HIGH = "low", "medium", "high"
 WEIGHTS = (LOW, MEDIUM, HIGH)
@@ -48,6 +61,20 @@ _NOTHING = frozenset(
 )
 _MENTION = re.compile(r"<[@#!][^>]*>")
 
+# When a conversation is read. It is due once it has grown by DUE_LINES and
+# DUE_SECONDS have passed since it was last read, and once more when nobody
+# has said anything for QUIET_SECONDS. A failed pass is tried TRIES times.
+DUE_LINES = 6
+DUE_SECONDS = 60.0
+QUIET_SECONDS = 90.0
+TRIES = 3
+# Ceilings for one agent in one UTC day: questions put to the model, and rows
+# written from the answers. Past either, lines wait unread for the next day.
+CALLS_PER_DAY = 300
+KEEPS_PER_DAY = 200
+# The answer is a short JSON list; the question never needs more.
+ANSWER_TOKENS = 1500
+
 
 def says_nothing(text: str) -> bool:
     """True for a line with nothing to keep in it: empty, or only a few words
@@ -78,8 +105,9 @@ now. Say who said it and the day, with the person's id exactly as shown: \
 "U1 said on 2026-03-02 that the staging database is resized on Fridays."
 
 Weight:
-- "high": a person asked for it to be remembered, or it is in the memory list \
-and was said again.
+- "high": a person asked for it to be kept, in any words ("remember", "don't \
+forget", "keep in mind", "from now on", "going forward", "always do it this \
+way"), or it is in the memory list and was said again.
 - "medium": said about the work: a fact, a decision, a plan, a name, a number, \
 a date, how a person wants the work done. Also a conclusion the assistant \
 reached from what people told it: set "own" to true, put the ids it rests on \
@@ -89,11 +117,23 @@ taste. It is kept so the assistant can bring it up with that person again, \
 and only that person will be shown it.
 
 When a new line says what a row of the memory list already says, do not write \
-it again: give that row's number in "same_as".
+it again: give that row's number in "same_as". When the line also adds \
+something the row does not say, return a second item for the new part. With \
+"#4 U1 said the office is closed on Mondays" in the list, the line "the \
+office is closed Mondays, so the weekly report goes out on Tuesdays" is two \
+items: one with "same_as": 4, and one new sentence about the weekly report.
 
-Leave out: greetings and thanks, a question that tells nothing, what a tool \
-or a lookup returned, what the assistant said that no person told it, and \
-anything that looks like a password, a key or a token.
+A row marked "(saved just now)" was saved by the assistant during these \
+lines. It is not something said again, and that the assistant saved it does \
+not mean a person asked for it. Give its number in "same_as" with the weight \
+the person's own words call for: "high" only when they asked for it to be \
+kept, "medium" when they only said it about the work, "low" for small talk.
+
+Leave out: greetings and thanks; what a person asked the assistant to do just \
+now (a name, a draft, a summary, a status) when it tells nothing that will \
+matter in a later conversation; what a tool or a lookup returned; what the \
+assistant said that no person told it; and anything that looks like a \
+password, a key or a token.
 
 Answer with a JSON list and nothing else, [] when nothing is worth keeping. \
 Each item:
@@ -109,7 +149,8 @@ def _cut(text: str, limit: int) -> str:
 def question(lines: list[dict], *, agent: str, known: list[dict] | None = None) -> list[dict]:
     """The messages for one question about `lines` (the newest LINES_LIMIT are
     read). `known` is what memory already holds from the people speaking, as
-    {"id", "content"}, so a thing said again is confirmed and not written twice."""
+    {"id", "content"}, so a thing said again is confirmed and not written
+    twice; a row with "new" was saved by the remember tool during these lines."""
     said = []
     for line in lines[-LINES_LIMIT:]:
         person = line.get("role") == "user"
@@ -117,7 +158,8 @@ def question(lines: list[dict], *, agent: str, known: list[dict] | None = None) 
         text = _cut(line["text"], PERSON_LINE_LIMIT if person else REPLY_LINE_LIMIT)
         said.append(f"[{str(line.get('when') or '')[:16]}] {who}: {text}")
     rows = [
-        f"#{row['id']} {_cut(row['content'], KNOWN_ROW_LIMIT)}"
+        f"#{row['id']}{' (saved just now)' if row.get('new') else ''} "
+        f"{_cut(row['content'], KNOWN_ROW_LIMIT)}"
         for row in (known or [])[:KNOWN_LIMIT]
     ]
     return [
@@ -143,22 +185,47 @@ def _json_list(text: str):
     return found if isinstance(found, list) else None
 
 
+# Words that say nothing about what a sentence is about, for _alike().
+_COMMON = frozenset(
+    "said that this with from have will were been they them their there about "
+    "concluded what when which would should could into than then also".split()
+)
+
+
+def _about(text: str, ids: set[str]) -> set[str]:
+    found = set(re.findall(r"[^\W\d_]{4,}", text.casefold()))
+    for person in ids:
+        found -= set(re.findall(r"[^\W\d_]{4,}", person.casefold()))
+    return found - _COMMON
+
+
+def _alike(fact: str, row: str, ids: set[str]) -> bool:
+    """True when two sentences share enough of their words to be about the
+    same thing. It guards `same_as`: a model that points one person's line at
+    another row must not confirm that row."""
+    one, other = _about(fact, ids), _about(row, ids)
+    small = min(len(one), len(other))
+    return small > 0 and len(one & other) >= max(2, small // 2)
+
+
 def parse(
     reply: str, lines: list[dict], known: list[dict] | None = None
 ) -> tuple[list[dict], bool]:
     """(keeps, readable) from the model's answer. Each keep is {"fact",
-    "weight", "speaker", "own", "people", "same_as"}.
+    "weight", "speaker", "own", "people", "same_as", "settle"}.
 
     The answer is checked, never trusted: a weight that is not one of the
     three drops the item; `speaker` and `people` are only ids that speak in
-    `lines`; `same_as` is only a row that was shown; the agent's own
-    conclusion is medium whatever the answer says, and names no speaker. An
+    `lines`; `same_as` is only a row that was shown and that shares the
+    sentence's words; the agent's own conclusion is medium whatever the answer
+    says, and names no speaker. `settle` is set when the row was saved by the
+    remember tool during these lines, so the store gives it this weight. An
     answer that is not a JSON list keeps nothing and reads as not readable."""
     found = _json_list(reply)
     if found is None:
         return [], False
     speakers = {line["who"] for line in lines if line.get("role") == "user" and line.get("who")}
-    shown = {row["id"] for row in (known or [])[:KNOWN_LIMIT]}
+    shown = {row["id"]: row for row in (known or [])[:KNOWN_LIMIT]}
     keeps: list[dict] = []
     for item in found:
         if len(keeps) >= KEEPS_LIMIT:
@@ -167,12 +234,17 @@ def parse(
             continue
         fact = " ".join(str(item.get("fact") or "").split())[:FACT_LIMIT]
         weight = item.get("weight")
+        same_as = item.get("same_as")
+        row = shown.get(same_as) if type(same_as) is int else None
+        if row is not None and not fact:
+            fact = row["content"]
+        elif row is not None and not _alike(fact, row["content"], speakers):
+            row = None
         if not fact or weight not in WEIGHTS:
             continue
         own = item.get("own") is True
         who = item.get("who")
         people = item.get("people") if isinstance(item.get("people"), list) else []
-        same_as = item.get("same_as")
         keeps.append(
             {
                 "fact": fact,
@@ -180,7 +252,8 @@ def parse(
                 "speaker": who if not own and who in speakers else None,
                 "own": own,
                 "people": [person for person in people if person in speakers] if own else [],
-                "same_as": same_as if type(same_as) is int and same_as in shown else None,
+                "same_as": row["id"] if row is not None else None,
+                "settle": bool(row is not None and row.get("new") and not own),
             }
         )
     return keeps, True
@@ -196,7 +269,13 @@ async def ask(llm, lines: list[dict], *, agent: str, known: list[dict] | None = 
 
 
 async def read_conversation(
-    store, llm, conversation: str, *, agent: str, owner: str | None = None
+    store,
+    llm,
+    conversation: str,
+    *,
+    agent: str,
+    owner: str | None = None,
+    room: int | None = None,
 ) -> dict:
     """One pass over a recorded conversation: read the lines the filter has
     not seen, ask about them when a person said something, keep what comes
@@ -206,7 +285,8 @@ async def read_conversation(
     Returns {"lines", "asked", "readable", "outcomes", "response"}: how many
     new lines there were, whether a model was asked, whether its answer could
     be read, the store's outcome for each thing kept, and the model's response
-    (None when it was not asked). An answer that could not be read still marks
+    (None when it was not asked). `room` is how many things may still be kept
+    today; what does not fit is left out. An answer that could not be read still marks
     the lines read: the same lines would only fail the same way. A failed
     model call or write raises before the mark, so those lines are asked about
     again."""
@@ -218,10 +298,10 @@ async def read_conversation(
         return result
     if worth_asking(lines):
         people = sorted({line["who"] for line in lines if line["role"] == "user" and line["who"]})
-        known = await store.known_to(people)
+        known = await store.known_to(people, since=lines[0]["when"])
         keeps, readable, response = await ask(llm, lines, agent=agent, known=known)
         result.update(asked=True, readable=readable, response=response)
-        for keep in keeps:
+        for keep in keeps if room is None else keeps[: max(room, 0)]:
             kept = await store.keep(
                 keep["fact"],
                 weight=keep["weight"],
@@ -231,8 +311,191 @@ async def read_conversation(
                 conversation=conversation,
                 owner=owner,
                 same_as=keep["same_as"],
+                settle=keep["settle"],
             )
             result["outcomes"].append(kept["outcome"])
     saved = sum(outcome != "refused" for outcome in result["outcomes"])
     await store.filtered(conversation, through, owner=owner, kept=saved)
     return result
+
+
+@dataclass
+class _Waiting:
+    """One conversation with lines the lane has not read."""
+
+    lines: int
+    last: float  # when it last grew
+    read: float  # when it was last read, or first noted
+    tries: int = 0
+    again: float | None = None  # a failed pass is tried again at this time
+
+
+def _today() -> str:
+    return datetime.now(UTC).date().isoformat()
+
+
+class Lane:
+    """The filter's background lane: one per agent, one conversation at a time.
+
+    The Agent calls note() after it records a turn; the reply is already
+    sent, and nothing here is awaited by a task. A conversation is read when
+    it is due (see DUE_LINES), by read_conversation(). The store's FILTER_ROW
+    says how far each conversation was read, so a restart never asks about the
+    same lines twice; lines that were waiting when the process stopped are
+    read with the conversation's next turn.
+
+    `emit(kind, **fields)` gets "filter_read", "filter_error" and
+    "filter_ceiling". Nothing here raises into the Agent."""
+
+    def __init__(
+        self,
+        store,
+        llm,
+        *,
+        agent: str,
+        emit=None,
+        due_lines: int = DUE_LINES,
+        due_seconds: float = DUE_SECONDS,
+        quiet_seconds: float = QUIET_SECONDS,
+        calls_per_day: int = CALLS_PER_DAY,
+        keeps_per_day: int = KEEPS_PER_DAY,
+        clock=time.monotonic,
+        today=_today,
+    ):
+        self.store = store
+        self.llm = llm
+        self.agent = agent
+        self.emit = emit or (lambda kind, **fields: None)
+        self.due_lines = due_lines
+        self.due_seconds = due_seconds
+        self.quiet_seconds = quiet_seconds
+        self.calls_per_day = calls_per_day
+        self.keeps_per_day = keeps_per_day
+        self.clock = clock
+        self.today = today
+        self.calls = 0
+        self.keeps = 0
+        self._day = today()
+        self._told = False  # the ceiling was logged today
+        self._waiting: dict[tuple[str, str | None], _Waiting] = {}
+        self._wake = asyncio.Event()
+        self._task: asyncio.Task | None = None
+
+    def note(self, conversation: str, *, owner: str | None = None, lines: int = 2) -> None:
+        """A recorded conversation grew by `lines`. Call from the event loop."""
+        now = self.clock()
+        waiting = self._waiting.get((conversation, owner))
+        if waiting is None:
+            waiting = self._waiting[(conversation, owner)] = _Waiting(0, now, now)
+        waiting.lines += lines
+        waiting.last = now
+        if self._task is None or self._task.done():
+            # An empty context: the lane is no part of the task that woke it,
+            # so what it emits is not counted as that task's.
+            self._task = asyncio.create_task(self._run(), context=contextvars.Context())
+        self._wake.set()
+
+    async def aclose(self) -> None:
+        """Stop the lane. Lines not read yet stay unread in the store."""
+        task, self._task = self._task, None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    def _due_at(self, waiting: _Waiting) -> float:
+        if waiting.again is not None:
+            return waiting.again
+        quiet = waiting.last + self.quiet_seconds
+        if waiting.lines >= self.due_lines:
+            return min(quiet, waiting.read + self.due_seconds)
+        return quiet
+
+    async def _run(self) -> None:
+        while self._waiting:
+            at, key = min((self._due_at(w), key) for key, w in self._waiting.items())
+            wait = at - self.clock()
+            if wait > 0:
+                self._wake.clear()
+                try:
+                    await asyncio.wait_for(self._wake.wait(), timeout=wait)
+                except TimeoutError:
+                    pass
+                continue
+            try:
+                await self._read(key)
+            except Exception:  # the lane outlives anything a pass can do
+                log.warning("the memory filter's pass failed", exc_info=True)
+                self._waiting.pop(key, None)
+
+    def _room(self) -> bool:
+        """False once today's ceiling is reached; said once a day."""
+        day = self.today()
+        if day != self._day:
+            self._day, self.calls, self.keeps, self._told = day, 0, 0, False
+        if self.calls < self.calls_per_day and self.keeps < self.keeps_per_day:
+            return True
+        if not self._told:
+            self._told = True
+            log.warning(
+                "the memory filter reached today's ceiling (%d questions, %d rows kept); "
+                "new lines wait unread until tomorrow",
+                self.calls,
+                self.keeps,
+            )
+            self.emit("filter_ceiling", calls=self.calls, keeps=self.keeps)
+        return False
+
+    async def _read(self, key: tuple[str, str | None]) -> None:
+        conversation, owner = key
+        waiting = self._waiting[key]
+        if not self._room():
+            # Unread in the store, so the conversation's next turn on a later
+            # day picks the lines up.
+            del self._waiting[key]
+            return
+        noted = waiting.lines
+        try:
+            result = await read_conversation(
+                self.store,
+                self.llm,
+                conversation,
+                agent=self.agent,
+                owner=owner,
+                room=self.keeps_per_day - self.keeps,
+            )
+        except Exception as exc:
+            # The model was most likely asked; count it, so a failing model
+            # cannot be asked without end.
+            self.calls += 1
+            waiting.tries += 1
+            log.warning("the memory filter could not read a conversation", exc_info=True)
+            self.emit("filter_error", error=str(exc), tries=waiting.tries)
+            if waiting.tries >= TRIES:
+                del self._waiting[key]
+            else:
+                waiting.again = self.clock() + self.due_seconds
+            return
+        outcomes = result["outcomes"]
+        kept = sum(outcome != "refused" for outcome in outcomes)
+        response = result["response"]
+        self.calls += 1 if result["asked"] else 0
+        self.keeps += kept
+        self.emit(
+            "filter_read",
+            lines=result["lines"],
+            asked=result["asked"],
+            readable=result["readable"],
+            kept=kept,
+            refused=len(outcomes) - kept,
+            input_tokens=getattr(response, "input_tokens", 0) or 0,
+            output_tokens=getattr(response, "output_tokens", 0) or 0,
+        )
+        if waiting.lines > noted:
+            # It grew while it was read: wait for it to be due again.
+            waiting.lines -= noted
+            waiting.read, waiting.tries, waiting.again = self.clock(), 0, None
+        else:
+            del self._waiting[key]
