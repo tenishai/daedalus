@@ -6,6 +6,8 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+## [0.12.0] — 2026-12-07
+
 ### Upgrading
 
 - **The litellm engine no longer runs the tool calls of a reply cut off by `max_tokens`.**
