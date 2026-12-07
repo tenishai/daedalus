@@ -145,6 +145,16 @@ def test_a_row_the_tool_just_saved_is_settled_and_never_written_twice():
     assert [(k["speaker"], k["same_as"]) for k in nameless] == [(None, 6)]
 
 
+def test_a_short_word_meets_its_longer_form():
+    lines = [
+        {"role": "user", "who": "U1", "when": "", "text": "my dog Biscuit hates the rain"},
+        {"role": "user", "who": "U1", "when": "", "text": "what is a good name for a runbook?"},
+    ]
+    reply = answer({"fact": "U1 has a dog named Biscuit.", "weight": "low"})
+    keeps, readable = memory_filter.parse(reply, lines)
+    assert readable and [keep["fact"] for keep in keeps] == ["U1 has a dog named Biscuit."]
+
+
 def test_an_answer_that_is_not_a_list_keeps_nothing():
     assert parse("I would keep the freeze.", LINES) == ([], False)
     assert parse("[]", LINES) == ([], True)

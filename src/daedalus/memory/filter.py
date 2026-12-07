@@ -214,8 +214,8 @@ def _said_in(sentence: str, spoken: str, ids: set[str]) -> bool:
     the first letters of each word so "resized" meets "resize". It is how a
     thing the assistant said by itself is told from a thing a person said.
     With no word to go by on either side there is nothing to check."""
-    one = {word[:5] for word in _about(sentence, ids)}
-    other = {word[:5] for word in _about(spoken, ids)}
+    one = {word[:4] for word in _about(sentence, ids)}
+    other = {word[:4] for word in _about(spoken, ids)}
     if not one or not other:
         return True
     return len(one & other) >= min(2, len(one), len(other))
