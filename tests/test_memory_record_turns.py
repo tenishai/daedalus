@@ -64,3 +64,30 @@ async def test_two_callers_with_one_conversation_id_do_not_share_a_session(home)
     assert ids == {session_id("thread-1", "service:a"), session_id("thread-1", "service:b")}
     assert len(ids) == 2
     assert all("service:" not in i for i in ids)
+
+
+async def test_a_recorded_conversation_reads_back_as_its_messages(home):
+    from daedalus.memory.turns import FOLLOWED_ROW, FOLLOWED_TEXT
+
+    store = TechneMemoryStore(home=home)
+    mark = {"kind": "tool", "tool": FOLLOWED_ROW, "text": FOLLOWED_TEXT}
+    await store.record_turn("slack:C1:1.1", [mark, *TURN_ONE])
+    await store.record_turn("slack:C1:1.1", TURN_TWO)
+    await store.record_turn("slack:C1:9.9", TURN_TWO)
+
+    found = await store.conversation("slack:C1:1.1")
+
+    # What people said and what was answered, in order, with who spoke where the
+    # transport knew. The tool call stays in the store and is not replayed.
+    assert found["history"] == [
+        {"role": "user", "text": "how is monitor A?", "sender": "U1"},
+        {"role": "agent", "text": "monitor A is quiet"},
+        {"role": "user", "text": "and dashboard B?"},
+        {"role": "agent", "text": "dashboard B is green"},
+    ]
+    assert found["followed"] is True
+    # A conversation nobody marked is not followed, and one never recorded, or
+    # recorded by another caller, is not found.
+    assert (await store.conversation("slack:C1:9.9"))["followed"] is False
+    assert await store.conversation("slack:C1:0.0") is None
+    assert await store.conversation("slack:C1:1.1", owner="service:other") is None

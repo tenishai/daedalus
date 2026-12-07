@@ -181,10 +181,11 @@ and gateway issue-tracker tools; it needs those two blocks on.
   bounded length, and the reply. One techne session per conversation, kept open, with
   techne's threads kept current after every turn. techne redacts credentials at the
   write. Nothing recorded this way leaves the agent, and recording makes no model call.
-  A failed write is logged and the task still completes. Nothing reads these rows back
-  into the prompt yet, and the seven-day conversation journal is still written. Reach
-  for it when: the agent should keep a record of its conversations that outlives the
-  journal.
+  A failed write is logged and the task still completes. A Slack thread recorded this
+  way continues after a restart however old it is: the transport reads it back from
+  the store on its next reply, where the seven-day conversation journal alone forgets
+  it after a week. The journal is still written. Reach for it when: the agent should
+  keep a record of its conversations that outlives the journal.
 - **`memory.remember: true`** (with `memory.personal: techne`, off by default): adds
   the `memory.remember` tool. When a person says "remember that ...", the agent keeps
   the statement in its own techne store at once, at techne's top confidence, with who

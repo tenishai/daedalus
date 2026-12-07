@@ -17,11 +17,17 @@ from __future__ import annotations
 import json
 from contextvars import ContextVar
 
-from daedalus.task import Task
+from daedalus.task import FOLLOWED_KEY, Task
 
 PERSON = "person"
 TOOL = "tool"
 REPLY = "reply"
+
+# The row that says the transport answers in this conversation without being
+# asked each time (task.FOLLOWED_KEY). A store keeps it under this name, and
+# reads it back with the conversation, so a restart keeps following (#310).
+FOLLOWED_ROW = "daedalus.followed"
+FOLLOWED_TEXT = "The agent answers in this conversation without being mentioned each time."
 
 # A row is a record of what happened, not a copy of the payload. What people and
 # the agent said is kept whole; a tool call is its name, its arguments and the
@@ -104,7 +110,10 @@ def turn_rows(
     the tail counts: the user messages after the previous reply, then this
     task's tool calls, then the reply. `speaker` names who sent the newest user
     message when the message itself carries no sender (the room's chat). A task
-    whose history does not end in a reply has no turn to record."""
+    whose history does not end in a reply has no turn to record.
+
+    The first recorded turn of a conversation the transport follows opens with
+    one FOLLOWED_ROW, so the mark is written once and not on every turn."""
     history = task.history
     if not history or history[-1].role != "agent":
         return []
@@ -112,6 +121,9 @@ def turn_rows(
     while start > 0 and history[start - 1].role == "user":
         start -= 1
     rows: list[dict] = []
+    first_reply = not any(message.role == "agent" for message in history[:-1])
+    if first_reply and task.metadata.get(FOLLOWED_KEY):
+        rows.append({"kind": TOOL, "tool": FOLLOWED_ROW, "text": FOLLOWED_TEXT})
     said = history[start:-1]
     for index, message in enumerate(said):
         text = message.text

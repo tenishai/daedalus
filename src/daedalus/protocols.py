@@ -89,11 +89,15 @@ class MemoryStore(Protocol):
     are daedalus.memory.turns.turn_rows),
     `remember(fact, *, speaker=None, conversation=None, owner=None) -> dict` with
     "id" and "outcome" (saved, confirmed or raised), which the `memory.remember`
-    tool calls when the bundle says `memory.remember` (#316), and
+    tool calls when the bundle says `memory.remember` (#316),
     `reading(query, *, speaker=None, k=5, always_chars=2000) -> dict` with
     "always", "person" and "hits", which the Agent calls in place of recall when
     the bundle says `memory.weighted` (#315; daedalus.memory.reading holds the
-    ceilings and renders the rows)."""
+    ceilings and renders the rows), and
+    `conversation(conversation, *, owner=None) -> dict | None` with "history",
+    "followed" and "created_at", a recorded conversation read back as its
+    messages, which the Slack transport calls for a thread it lost in a restart
+    (#310)."""
 
     async def recall(self, query: str, k: int = 5) -> list[str]: ...
 

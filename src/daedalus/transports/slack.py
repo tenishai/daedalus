@@ -1331,6 +1331,12 @@ class SlackTransport:
             )
         from daedalus.memory.journal import RETENTION_DAYS
 
+        if getattr(getattr(handler, "memory", None), "conversation", None) is not None:
+            return (
+                "(slack threads continue across a restart: read back on their next "
+                "reply from the memory store when it records turns, else from the "
+                f"journal for {RETENTION_DAYS} days)"
+            )
         return (
             f"(slack threads continue across a restart: read back from the journal "
             f"on their next reply, for {RETENTION_DAYS} days)"
@@ -2093,10 +2099,10 @@ class SlackTransport:
             self._owned.popitem(last=False)
 
     async def _find_thread(self, handler: Handler, channel: str, thread: str) -> Task:
-        """The Task for a thread: the one in memory, else the one the journal
-        holds for it (every completed turn, text only, with its senders), else
-        a blank one. Whatever is found is remembered, so the journal is read at
-        most once per thread per process (#305).
+        """The Task for a thread: the one in memory, else the one kept for it
+        (every completed turn, text only, with its senders; `_recall_thread`
+        says where), else a blank one. Whatever is found is remembered, so what
+        was kept is read at most once per thread per process (#305).
 
         The journal is written by the handler at the end of each completed turn
         (Agent._journal_conversation) under this same context id, on the memory
@@ -2133,17 +2139,51 @@ class SlackTransport:
                 task.metadata[FOLLOWED_KEY] = True
                 self._follow(key)
             logger.info(
-                "slack: thread %s/%s read back from the journal (%d turns, %s)",
-                channel, thread, len(task.history),
+                "slack: thread %s/%s read back from the %s (%d turns, %s)",
+                channel, thread, found.get("source", "journal"), len(task.history),
                 "followed" if found["followed"] else "not followed",
             )
         self._remember_thread(key, task)
         return task
 
     async def _recall_thread(self, handler: Handler, context_id: str) -> dict | None:
-        """The journal's row for a conversation, off the event loop; None when
-        the handler has no journal or the read fails (a journal problem must not
-        stop an answer, the same contract as the write side)."""
+        """What was kept of a conversation, with "source" naming where it came
+        from; None when nothing was kept or the reads fail (a memory problem
+        must not stop an answer, the same contract as the write side).
+
+        Two places may hold it. A store that records turns (the handler's
+        memory with `conversation`, #310) keeps a thread for as long as it keeps
+        anything; the journal keeps it for RETENTION_DAYS. The store's copy is
+        used when it holds at least as many messages as the journal's, so a
+        thread that began before the store recorded turns still comes back
+        whole from the journal while the journal has it. A thread either copy
+        says was followed is followed."""
+        kept = await self._kept_thread(handler, context_id)
+        journaled = await self._journaled_thread(handler, context_id)
+        if kept is None and journaled is None:
+            return None
+        from_store = journaled is None or (
+            kept is not None and len(kept["history"]) >= len(journaled["history"])
+        )
+        found = dict(kept if from_store else journaled)
+        found["source"] = "memory store" if from_store else "journal"
+        found["followed"] = any(copy and copy.get("followed") for copy in (kept, journaled))
+        return found
+
+    async def _kept_thread(self, handler: Handler, context_id: str) -> dict | None:
+        read = getattr(getattr(handler, "memory", None), "conversation", None)
+        if read is None:
+            return None
+        try:
+            found = await read(context_id)
+        except Exception as exc:  # noqa: BLE001 -- best effort, like the write
+            logger.warning("slack: could not read %s back from the store (%s)", context_id, exc)
+            return None
+        if not isinstance(found, dict) or not isinstance(found.get("history"), list):
+            return None
+        return found
+
+    async def _journaled_thread(self, handler: Handler, context_id: str) -> dict | None:
         db_path = _journal_db(handler)
         if db_path is None:
             return None

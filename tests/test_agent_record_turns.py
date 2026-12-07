@@ -8,8 +8,9 @@ import pytest
 
 from daedalus.agent import Agent
 from daedalus.bundle import Bundle
+from daedalus.memory.turns import FOLLOWED_ROW, FOLLOWED_TEXT
 from daedalus.protocols import LLMResponse, ToolCall
-from daedalus.task import VERIFIED_SUB_KEY, Message, Task, TaskState
+from daedalus.task import FOLLOWED_KEY, VERIFIED_SUB_KEY, Message, Task, TaskState
 from tests.fakes import FakeTools, ScriptedLLM
 
 GET_SPEC = {"name": "monitors.get", "description": "read a monitor", "parameters": {}}
@@ -94,6 +95,24 @@ async def test_a_later_turn_hands_over_only_itself(tmp_path):
         {"kind": "person", "text": "two", "speaker": "U2"},
         {"kind": "reply", "text": "second"},
     ]
+
+
+async def test_a_followed_conversation_says_so_once(tmp_path):
+    store = TurnStore()
+    agent = make_agent(tmp_path, store=store, llm=ScriptedLLM("first", "second"))
+    task = Task(
+        context_id="slack:C1:1.1",
+        history=[Message(role="user", text="one", sender="U1")],
+        metadata={FOLLOWED_KEY: True},
+    )
+    task = await agent.handle_task(task)
+    task.history.append(Message(role="user", text="two", sender="U1"))
+
+    await agent.handle_task(task)
+
+    mark = {"kind": "tool", "tool": FOLLOWED_ROW, "text": FOLLOWED_TEXT}
+    assert store.turns[0][1][0] == mark
+    assert mark not in store.turns[1][1]
 
 
 async def test_the_room_s_sender_is_the_speaker_only_when_the_room_is_believed(tmp_path):

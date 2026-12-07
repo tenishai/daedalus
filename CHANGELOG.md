@@ -16,6 +16,17 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ### Added
 
+- **A recorded Slack thread continues after a restart, however old it is** (the need
+  behind issue #310). With `memory.record_turns` on, a thread the transport no
+  longer holds is read back from the agent's memory store on its next reply:
+  what each person said, with who said it, and each reply, in order. Tool calls
+  stay in the store and are not replayed. A thread the agent was following is
+  followed again: the first recorded turn of a followed conversation now opens
+  with one `daedalus.followed` row. The seven-day journal is still written and
+  still read; when both hold the thread, the copy with more messages is used, so
+  a thread that began before recording was turned on comes back whole while the
+  journal has it. A store that cannot be read leaves the journal's copy. Without
+  `memory.record_turns` nothing changes.
 - **`memory.weighted`: what the agent was told is in the prompt, inside fixed
   ceilings** (issue #315, items 1, 3 and 4, and where item 2's block goes). With
   `memory.personal: techne` and `memory.weighted: true`, the memory part of the

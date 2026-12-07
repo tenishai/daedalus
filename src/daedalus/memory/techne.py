@@ -91,6 +91,9 @@ class TechneMemoryStore:
     remember() = keep what a person asked the agent to remember, after checking
     the store for the same statement (#316). The `memory.remember` tool calls it.
 
+    conversation() = a recorded conversation read back as its messages, for a
+    transport that lost its own copy in a restart (#310).
+
     reading() = what a turn reads when the bundle says `memory.weighted: true`
     (#315): the rows kept at top confidence, the rows the person speaking told
     the agent, and the search hits without another person's low-confidence rows.
@@ -177,6 +180,51 @@ class TechneMemoryStore:
         # A chat has no clear end, so the session is never closed here: the
         # checkpoint pass keeps its threads current and leaves it open.
         run_session_end(cfg, session, mode=MODE_CHECKPOINT)
+
+    async def conversation(self, conversation: str, *, owner: str | None = None) -> dict | None:
+        """The conversation record_turn recorded under this id, as
+        {"history": [{"role", "text"[, "sender"]}], "followed": bool,
+        "created_at": str}, or None when nothing was recorded. The shape is the
+        journal's (memory/journal.py `load`), so a transport reads either.
+
+        Only what people said and what the agent answered come back; tool
+        calls stay in the store. The text is what techne kept, so a credential
+        it redacted at the write stays redacted. Raises on failure; the
+        transport treats that as nothing found."""
+        return await asyncio.to_thread(self._conversation, conversation, owner)
+
+    def _conversation(self, conversation: str, owner: str | None) -> dict | None:
+        from techne.core.state import get_observations
+
+        from daedalus.memory.turns import FOLLOWED_ROW
+
+        if not self.db_path.exists():
+            return None
+        rows = get_observations(self.db_path, session_id(conversation, owner))
+        # techne orders by a timestamp that counts whole seconds; the row id
+        # settles the order inside one.
+        rows.sort(key=lambda row: (str(row.get("timestamp") or ""), row.get("id") or 0))
+        history: list[dict] = []
+        followed = False
+        for row in rows:
+            name, content = row.get("tool_name"), str(row.get("content") or "")
+            if name == FOLLOWED_ROW:
+                followed = True
+            elif name == REPLY_ROW:
+                history.append({"role": "agent", "text": content})
+            elif name == PERSON_ROW:
+                entry = {"role": "user", "text": content}
+                if content.startswith(SPEAKER_PREFIX):
+                    speaker, _, said = content[len(SPEAKER_PREFIX) :].partition("\n")
+                    entry = {"role": "user", "text": said, "sender": speaker}
+                history.append(entry)
+        if not history:
+            return None
+        return {
+            "history": history,
+            "followed": followed,
+            "created_at": str(rows[-1].get("timestamp") or ""),
+        }
 
     async def remember(
         self,

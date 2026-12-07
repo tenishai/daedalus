@@ -2871,6 +2871,118 @@ async def test_thread_mode_does_not_start_following_after_a_restart_what_it_neve
     assert [m.text for m in history] == ["one thing", "echo: one thing"]
 
 
+# ---- #310: a store that records turns keeps a thread past the journal's week ----
+
+
+class KeptTurns:
+    """The part of a turn-recording store the transport reads: each completed
+    turn's rows (daedalus.memory.turns.turn_rows), read back in the journal's
+    shape. The real store's read is pinned in test_memory_record_turns.py."""
+
+    def __init__(self, db_path):
+        self.db_path = db_path
+        self.rows: dict[str, list[dict]] = {}
+        self.error: Exception | None = None
+
+    async def conversation(self, context_id, *, owner=None):
+        from daedalus.memory.turns import FOLLOWED_ROW
+
+        if self.error:
+            raise self.error
+        rows = self.rows.get(context_id)
+        if not rows:
+            return None
+        history = []
+        for row in rows:
+            if row["kind"] == "person":
+                history.append({"role": "user", "text": row["text"], "sender": row["speaker"]})
+            elif row["kind"] == "reply":
+                history.append({"role": "agent", "text": row["text"]})
+        followed = any(row.get("tool") == FOLLOWED_ROW for row in rows)
+        return {"history": history, "followed": followed, "created_at": ""}
+
+
+class RecordingEchoHandler(JournalingEchoHandler):
+    """Journals like JournalingEchoHandler and, while `recording`, hands each
+    completed turn to its store the way Agent._record_turn does."""
+
+    def __init__(self, db_path):
+        super().__init__(db_path)
+        self.memory = KeptTurns(db_path)
+        self.recording = True
+
+    async def handle_task(self, task: Task) -> Task:
+        from daedalus.memory.turns import turn_rows
+
+        result = await super().handle_task(task)
+        if self.recording:
+            self.memory.rows.setdefault(result.context_id, []).extend(turn_rows(result))
+        return result
+
+
+def forget_the_journal(handler):
+    """What the journal does to a conversation a week after its last turn."""
+    from daedalus.memory import journal
+
+    journal.journal_path(handler.memory.db_path).unlink()
+
+
+async def test_a_thread_the_journal_let_go_of_comes_back_from_the_store(tmp_path):
+    handler = RecordingEchoHandler(tmp_path / "techne.db")
+    transport, api, _ = make_waking("thread")
+    await transport.handle_event(
+        event(f"<@{SELF_ID}> hey", ts="10.0", channel_type="channel"), handler
+    )
+    forget_the_journal(handler)
+
+    again, api2 = restarted(transport)
+    await again.handle_event(
+        event("still there?", ts="11.0", thread="10.0", channel_type="channel"), handler
+    )
+
+    # The whole thread, with who spoke, and still followed: the reply needed
+    # no mention.
+    task = handler.tasks[-1]
+    assert [m.text for m in task.history] == [
+        "hey", "echo: hey", "still there?", "echo: still there?",
+    ]
+    assert task.history[0].sender == "U1"
+    assert (CH, "10.0") in again._owned
+
+
+async def test_the_journal_s_copy_is_used_while_it_holds_more_of_a_thread(tmp_path):
+    """A thread that began before the store recorded turns: the store has its
+    tail, the journal has all of it."""
+    handler = RecordingEchoHandler(tmp_path / "techne.db")
+    handler.recording = False
+    transport, api, _ = make(handler=handler)
+    await transport.handle_event(event("first", ts="50.0"), handler)
+    handler.recording = True
+    await transport.handle_event(event("second", ts="51.0", thread="50.0"), handler)
+
+    again, _ = restarted(transport)
+    await again.handle_event(event("third", ts="52.0", thread="50.0"), handler)
+
+    assert [m.text for m in handler.tasks[-1].history] == [
+        "first", "echo: first", "second", "echo: second", "third", "echo: third",
+    ]
+
+
+async def test_a_store_that_cannot_be_read_leaves_the_journal_s_copy(tmp_path):
+    handler = RecordingEchoHandler(tmp_path / "techne.db")
+    transport, api, _ = make(handler=handler)
+    await transport.handle_event(event("first", ts="50.0"), handler)
+    handler.memory.error = RuntimeError("the store is locked")
+
+    again, api2 = restarted(transport)
+    await again.handle_event(event("second", ts="51.0", thread="50.0"), handler)
+
+    assert [m.text for m in handler.tasks[-1].history] == [
+        "first", "echo: first", "second", "echo: second",
+    ]
+    assert _reply_text(api2) == "echo: second"
+
+
 async def test_the_journal_is_read_once_per_thread(tmp_path, monkeypatch):
     """Every unmentioned reply in a busy thread the agent is not in reaches
     the wake rule in `thread` mode; the journal answers once, not per reply."""
@@ -2900,4 +3012,7 @@ async def test_the_startup_line_says_what_a_restart_does_to_threads(tmp_path):
     assert "start blank after a restart" in transport.threads_line(handler)
     assert "continue across a restart" in transport.threads_line(
         JournalingEchoHandler(tmp_path / "techne.db")
+    )
+    assert "from the memory store when it records turns" in transport.threads_line(
+        RecordingEchoHandler(tmp_path / "techne.db")
     )
