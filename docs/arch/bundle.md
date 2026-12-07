@@ -1,8 +1,8 @@
 ---
 card: arch-card:daedalus-bundle
-updated: 2026-12-06
-anchor: src/daedalus/bundle.py sha=99e4cb69e62681e29b33a869a33d88cb7de3f605
-anchor: docs/bundle.schema.json sha=b6d09470ab90dac113c17e3bed354f1c0bd6fb17
+updated: 2026-12-07
+anchor: src/daedalus/bundle.py sha=e7ce08eb3a974ae0e17d1bc415a245e63cb042cd
+anchor: docs/bundle.schema.json sha=e30312cb1987ec60ce75622f86be39f2f07a723b
 ---
 # bundle — agent.yaml schema and the bundle directory
 
@@ -17,6 +17,7 @@ INVARIANTS:
 - `memory.revision` unknown value → warn and disable; absent = the revision module is never imported.
 - `memory.weighted` (#315) is off by default and needs `memory.personal: techne`, refused at load otherwise. On, Agent._read_memory asks the store's `reading` in place of recall and Agent._messages adds two blocks to the system prompt and puts a ceiling on the search block (memory/reading.py; see protocols card). Off, the prompt is built exactly as before.
 - `memory.lookup` (#315) is off by default and needs `memory.personal: techne`, refused at load otherwise. On, Agent._tools_from_spec lists the `memory.lookup` tool (tools/memory.py) when the store has `lookup`; `tools.allow` still decides whether the model sees it. With `memory.record_turns` the tool also finds what was said in the asking person's earlier conversations; without it, only what was kept, and the tool's description says so (see protocols card).
+- `memory.filter` (#316) is off by default and needs `memory.personal: techne` and `memory.record_turns: true`, refused at load otherwise: the filter reads recorded turns and nothing else. On, Agent._filter_lane_from_spec builds the lane (memory/filter.py) when the store has `unfiltered`, `known_to`, `keep` and `filtered`. `memory.filter_model` is a litellm id on the agent's own `model.api_base` and key; absent, the lane asks `model.id` with thinking off. No tool is added and `tools.allow` is not involved (see approvals card for when the lane runs, protocols card for the store calls).
 - `memory.remember` (#316) is off by default and needs `memory.personal: techne`, refused at load otherwise. On, Agent._tools_from_spec lists the `memory.remember` tool (tools/memory.py) when the store has `remember`; `tools.allow` still decides whether the model sees it, as for any tool (see protocols card).
 - `memory.record_turns` (#192) is off by default and needs `memory.personal: techne`: on with any other store it is refused at load, since there is nothing to record into. On, Agent hands the store each completed turn (see protocols card).
 - `memory.recall_sources` (#265) is a list of entry-point names, default empty; TechneMemoryStore adds them to techne's `recall.allowed_sources` in memory on every config load and never writes the memory volume. Golden `tests/golden/diarist/` names `daffyne`.

@@ -773,54 +773,81 @@ class TechneMemoryStore:
         lower = order.index(now) < order.index(was)
         return {"id": new, "outcome": "lowered" if lower else "raised"}
 
-    async def known_to(self, speakers: list[str], *, since: str | None = None) -> list[dict]:
+    async def known_to(
+        self,
+        speakers: list[str],
+        *,
+        conversation: str | None = None,
+        owner: str | None = None,
+        since: str | None = None,
+    ) -> list[dict]:
         """What memory already holds from `speakers`, as {"id", "content"}: each
         person's heaviest rows, then the rows read in every prompt. The filter
-        shows them with its question, so a thing said again is recognised. A
-        row the remember tool saved at or after `since` (a recorded line's
-        time) also has "new": True; the filter settles what it weighs. Never
-        raises: a failed read is logged and comes back empty."""
+        shows them with its question, so a thing said again is recognised.
+
+        A row the remember tool saved in `conversation` after `since` (the
+        time unfiltered() gives: the newest line already read) also has
+        "new": True and comes first; the filter settles what it weighs. The
+        tool saves while a turn runs and the turn's lines are recorded when it
+        ends, so the row is older than the lines it was said in: that is why
+        the mark is by conversation and by the last line read, not by the
+        first new line. Never raises: a failed read is logged and comes back
+        empty."""
         try:
-            return await asyncio.to_thread(self._known_to, speakers, since)
+            return await asyncio.to_thread(self._known_to, speakers, conversation, owner, since)
         except Exception:
             log.warning("reading what memory holds for the filter failed", exc_info=True)
             return []
 
-    def _known_to(self, speakers: list[str], since: str | None) -> list[dict]:
-        from techne.core import knowledge
-
+    def _known_to(
+        self, speakers: list[str], conversation: str | None, owner: str | None, since: str | None
+    ) -> list[dict]:
         if not self.db_path.exists():
             return []
-        seen: set[int] = set()
-        rows: list[dict] = []
+        new = self._just_saved(conversation, owner, since) if conversation else {}
+        rows = [{"id": row_id, "content": content, "new": True} for row_id, content in new.items()]
+        seen = set(new)
         found = [row for speaker in speakers for row in self._told_by(speaker, seen)]
         for row in found + self._always(2000):
             if row["id"] in seen:
                 continue
             seen.add(row["id"])
-            known = {"id": row["id"], "content": row["content"]}
-            if since:
-                whole = knowledge.get(self.db_path, row["id"]) or {}
-                made = str(whole.get("created_at") or "")
-                if whole.get("source") == REMEMBER_SOURCE and made >= since[:19]:
-                    known["new"] = True
-            rows.append(known)
+            rows.append({"id": row["id"], "content": row["content"]})
         return rows
+
+    def _just_saved(self, conversation: str, owner: str | None, since: str | None) -> dict:
+        """{row id: content} of the live rows the remember tool saved in this
+        conversation after `since`. A row the filter has settled into a new
+        revision carries the filter's origin, so it is not found twice."""
+        from techne.core.database import connect
+
+        conn = connect(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT id, content FROM knowledge WHERE type = 'fact' "
+                "AND superseded_by IS NULL AND origin_source = ? AND origin_session = ? "
+                "AND created_at > ? ORDER BY id",
+                (REMEMBER_SOURCE, session_id(conversation, owner), (since or "")[:19]),
+            ).fetchall()
+        finally:
+            conn.close()
+        return {int(row[0]): str(row[1]) for row in rows}
 
     async def unfiltered(self, conversation: str, *, owner: str | None = None) -> dict:
         """The lines of a recorded conversation the filter has not read yet, as
         {"lines": [{"role", "who", "when", "text"}], "through": row id}:
         what people said and what was answered, oldest first, after the last
         FILTER_ROW. Tool calls are never lines. `through` is the newest row
-        read, to hand to filtered(); None when there is nothing new. Raises on
-        failure."""
+        read, to hand to filtered(); None when there is nothing new. `since`
+        is the time of the newest line read before these ("" when none was),
+        to hand to known_to(). Raises on failure."""
         return await asyncio.to_thread(self._unfiltered, conversation, owner)
 
     def _unfiltered(self, conversation: str, owner: str | None) -> dict:
         from techne.core.state import get_observations
 
         if not self.db_path.exists():
-            return {"lines": [], "through": None}
+            return {"lines": [], "through": None, "since": ""}
         rows = _in_order(get_observations(self.db_path, session_id(conversation, owner)))
         read = 0
         for row in rows:
@@ -829,8 +856,11 @@ class TechneMemoryStore:
                 read = max(read, int(found.group(1))) if found else read
         lines: list[dict] = []
         through = None
+        since = ""
         for row in rows:
             if int(row.get("id") or 0) <= read:
+                if _said(row) is not None:
+                    since = str(row.get("timestamp") or "")
                 continue
             said = _said(row)
             if said is None:
@@ -840,7 +870,7 @@ class TechneMemoryStore:
                 {"role": role, "who": who, "when": str(row.get("timestamp") or ""), "text": text}
             )
             through = int(row["id"])
-        return {"lines": lines, "through": through}
+        return {"lines": lines, "through": through, "since": since}
 
     async def filtered(
         self, conversation: str, through: int, *, owner: str | None = None, kept: int = 0

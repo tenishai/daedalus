@@ -26,7 +26,8 @@ KEEP = {"fact": "U1 said on 2026-03-02 that the deploy freeze is on Thursday.", 
 
 
 def answer(*items: dict) -> str:
-    return json.dumps([{"who": "U1", "own": False, "people": [], "same_as": None, **i} for i in items])
+    plain = {"who": "U1", "own": False, "people": [], "same_as": None}
+    return json.dumps([{**plain, **item} for item in items])
 
 
 class LinesStore:
@@ -57,7 +58,7 @@ class LinesStore:
         new = self.lines[self.read :]
         return {"lines": new, "through": len(self.lines) if new else None}
 
-    async def known_to(self, speakers, *, since=None) -> list[dict]:
+    async def known_to(self, speakers, *, conversation=None, owner=None, since=None):
         return self.known
 
     async def keep(self, fact, **how) -> dict:
@@ -82,7 +83,10 @@ def test_a_line_with_something_in_it_is_asked_about(text):
 
 
 def test_the_question_shows_who_spoke_when_and_what_memory_holds():
-    known = [{"id": 4, "content": "The freeze is on Thursday."}, {"id": 7, "content": "x", "new": 1}]
+    known = [
+        {"id": 4, "content": "The freeze is on Thursday."},
+        {"id": 7, "content": "x", "new": True},
+    ]
 
     asked = question(LINES, agent="pilot", known=known)[1]["content"]
 
@@ -101,10 +105,11 @@ def test_the_answer_is_checked_not_trusted():
     reply = "```json\n" + answer(
         {**KEEP, "who": "U9"},  # nobody by that id spoke
         {**KEEP, "weight": "huge"},  # not a weight
-        {**KEEP, "same_as": 4},
+        {**KEEP, "same_as": 4, "fact": "#4 " + KEEP["fact"]},  # the list's number copied
         {**KEEP, "same_as": 5},  # a row about something else
         {**KEEP, "same_as": 99},  # a row that was not shown
-        {**KEEP, "same_as": 6, "weight": "high"},
+        {**KEEP, "same_as": 6, "weight": "high", "fact": "#6"},  # no sentence: the row's words
+        {**KEEP, "fact": "same_as"},  # no sentence and no row: nothing to keep
         {**KEEP, "own": True, "weight": "high", "people": ["U1", "U9"]},
     ) + "\n```"
 
@@ -120,6 +125,7 @@ def test_the_answer_is_checked_not_trusted():
         (None, "medium", None, False),
     ]
     assert keeps[-1]["own"] and keeps[-1]["people"] == ["U1"]
+    assert [k["fact"] for k in keeps] == [KEEP["fact"]] * 4 + [known[2]["content"], KEEP["fact"]]
 
 
 def test_an_answer_that_is_not_a_list_keeps_nothing():
@@ -167,7 +173,11 @@ async def test_a_failed_question_leaves_the_lines_unread():
 def lane(store, llm, **how) -> tuple[Lane, list[dict]]:
     seen: list[dict] = []
     how = {"quiet_seconds": 0.0, "due_seconds": 0.0, **how}
-    made = Lane(store, llm, agent="pilot", emit=lambda kind, **f: seen.append({"type": kind, **f}), **how)
+
+    def emit(kind, **fields):
+        seen.append({"type": kind, **fields})
+
+    made = Lane(store, llm, agent="pilot", emit=emit, **how)
     return made, seen
 
 

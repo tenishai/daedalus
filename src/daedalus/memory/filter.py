@@ -138,7 +138,8 @@ password, a key or a token.
 Answer with a JSON list and nothing else, [] when nothing is worth keeping. \
 Each item:
 {{"fact": "...", "weight": "high" | "medium" | "low", "who": "<id of the \
-person who said it>", "own": false, "people": [], "same_as": null}}"""
+person who said it>", "own": false, "people": [], "same_as": null}}
+With "same_as", "fact" is "": the row's own words are kept."""
 
 
 def _cut(text: str, limit: int) -> str:
@@ -232,7 +233,12 @@ def parse(
             break
         if not isinstance(item, dict):
             continue
-        fact = " ".join(str(item.get("fact") or "").split())[:FACT_LIMIT]
+        # A model sometimes copies the memory list's "#12 " in front of the
+        # fact, or with `same_as` writes "#12" or a word where the sentence
+        # goes. Under three words is no sentence.
+        fact = re.sub(r"^#\d+\s+", "", " ".join(str(item.get("fact") or "").split()))[:FACT_LIMIT]
+        if len(fact.split()) < 3:
+            fact = ""
         weight = item.get("weight")
         same_as = item.get("same_as")
         row = shown.get(same_as) if type(same_as) is int else None
@@ -298,7 +304,9 @@ async def read_conversation(
         return result
     if worth_asking(lines):
         people = sorted({line["who"] for line in lines if line["role"] == "user" and line["who"]})
-        known = await store.known_to(people, since=lines[0]["when"])
+        known = await store.known_to(
+            people, conversation=conversation, owner=owner, since=new.get("since")
+        )
         keeps, readable, response = await ask(llm, lines, agent=agent, known=known)
         result.update(asked=True, readable=readable, response=response)
         for keep in keeps if room is None else keeps[: max(room, 0)]:

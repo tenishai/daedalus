@@ -46,7 +46,9 @@ async def test_a_kept_statement_is_one_row_at_its_weight_naming_who_said_it(stor
 async def test_said_again_it_goes_one_step_up_and_stays_one_row(store):
     first = await store.keep(FACT, weight="low", speaker="U1", conversation="c1")
 
-    again = await store.keep("x", weight="low", speaker="U1", conversation="c2", same_as=first["id"])
+    again = await store.keep(
+        "x", weight="low", speaker="U1", conversation="c2", same_as=first["id"]
+    )
     third = await store.keep(FACT, weight="low", speaker="U2", conversation="c3")
     fourth = await store.keep(FACT, weight="low", speaker="U2", conversation="c4")
 
@@ -73,22 +75,64 @@ async def test_a_statement_that_reads_as_a_credential_is_not_kept(store):
 
 
 async def test_a_row_the_tool_just_saved_takes_the_weight_the_filter_gives_it(store):
-    await store.record_turn("c1", TURN, owner="sub")
-    since = (await store.unfiltered("c1", owner="sub"))["lines"][0]["when"]
+    # The order a live turn has: the tool saves while the turn runs, and the
+    # turn's lines are recorded when it ends.
     older = await store.keep(FACT, weight="high", speaker="U1")
-    saved = await store.remember("The freeze starts Thursday at 5pm.", speaker="U1", conversation="c1")
-
-    known = {row["id"]: row for row in await store.known_to(["U1"], since=since)}
-    settled = await store.keep(
-        "x", weight="medium", speaker="U1", conversation="c1", same_as=saved["id"], settle=True
+    elsewhere = await store.remember("Lee owns the rota.", speaker="U1", conversation="c2")
+    saved = await store.remember(
+        "The freeze starts Thursday at 5pm.", speaker="U1", conversation="c1", owner="sub"
     )
+    await store.record_turn("c1", TURN, owner="sub")
 
-    assert known[saved["id"]].get("new") is True
-    assert "new" not in known[older["id"]]
+    new = await store.unfiltered("c1", owner="sub")
+    known = await store.known_to(["U1"], conversation="c1", owner="sub", since=new["since"])
+    settled = await store.keep(
+        "x",
+        weight="medium",
+        speaker="U1",
+        conversation="c1",
+        owner="sub",
+        same_as=saved["id"],
+        settle=True,
+    )
+    again = await store.known_to(["U1"], conversation="c1", owner="sub", since=new["since"])
+
+    assert new["since"] == ""
+    assert known[0] == {
+        "id": saved["id"],
+        "content": "The freeze starts Thursday at 5pm.",
+        "new": True,
+    }
+    assert [row["id"] for row in known if row.get("new")] == [saved["id"]]
+    assert {older["id"], elsewhere["id"]} <= {row["id"] for row in known}
     assert settled["outcome"] == "lowered"
+    assert not [row for row in again if row.get("new")]
     assert ("The freeze starts Thursday at 5pm.", "speaker:U1", "medium") in [
         row[:3] for row in _live(store)
     ]
+
+
+async def test_only_a_row_saved_since_the_last_line_read_is_settled(store):
+    before = await store.remember("Lee owns the rota.", speaker="U1", conversation="c1")
+    await store.record_turn("c1", TURN)
+    read = await store.unfiltered("c1")
+    await store.filtered("c1", read["through"], kept=0)
+    # techne's clock counts whole seconds: the first turn is a minute old by
+    # the time the second one runs.
+    conn = sqlite3.connect(store.db_path)
+    conn.execute("UPDATE observations SET timestamp = datetime(timestamp, '-1 minute')")
+    conn.execute("UPDATE knowledge SET created_at = datetime(created_at, '-1 minute')")
+    conn.commit()
+    conn.close()
+    after = await store.remember("Friday is a half day.", speaker="U1", conversation="c1")
+    await store.record_turn("c1", [{"kind": "person", "text": "and Friday?", "speaker": "U1"}])
+
+    new = await store.unfiltered("c1")
+    known = await store.known_to(["U1"], conversation="c1", since=new["since"])
+
+    assert new["since"] < read["lines"][-1]["when"]
+    assert before["id"] in {row["id"] for row in known}
+    assert [row["id"] for row in known if row.get("new")] == [after["id"]]
 
 
 async def test_the_store_says_how_far_a_conversation_was_read(store):
@@ -107,5 +151,5 @@ async def test_the_store_says_how_far_a_conversation_was_read(store):
         ("user", "U1", "the freeze starts Thursday at 5pm"),
         ("agent", None, "Noted."),
     ]
-    assert nothing == {"lines": [], "through": None}
+    assert (nothing["lines"], nothing["through"]) == ([], None)
     assert [(line["who"], line["text"]) for line in grown["lines"]] == [("U2", "and Friday?")]

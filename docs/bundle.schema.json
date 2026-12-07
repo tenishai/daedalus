@@ -722,6 +722,31 @@
           "title": "Lookup",
           "default": false
         },
+        "filter": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Filter",
+          "default": false
+        },
+        "filter_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filter Model"
+        },
         "team": {
           "const": "none",
           "default": "none",

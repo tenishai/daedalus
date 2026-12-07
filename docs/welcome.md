@@ -218,6 +218,22 @@ and gateway issue-tracker tools; it needs those two blocks on.
   call is added. List `memory.lookup` in `tools.allow`. It is not offered while the
   agent answers a colleague. Reach for it when: people should be able to pick an old
   conversation back up.
+- **`memory.filter: true`** (with `memory.personal: techne` and
+  `memory.record_turns: true`, off by default): the agent keeps what is worth keeping
+  from its conversations without being asked. After a reply is sent, a background
+  lane reads the new lines and asks a model what to keep and how much it weighs:
+  `high` when a person asked for it to be kept or said it again, `medium` for what
+  bears on the agent's work, `low` for small talk. Anyone who talks to the agent can
+  be kept from, each row carries who said it, and a thing said again goes up a step
+  and stays one row. Nothing waits on the lane, a greeting costs no model call, and
+  one agent asks at most 300 questions and keeps at most 200 rows a day. With
+  `memory.remember` on as well, "remember this" still saves at once and the lane
+  settles what that row weighs. `memory.filter_model` names a smaller model for the
+  lane on the agent's own endpoint and key; a very small model answers the question
+  less reliably, so try it on your own conversations first. Turn `memory.weighted`
+  on with it, so low rows are shown only to the person who said them. Reach for it
+  when: the agent should learn from the people it works with, not only from its
+  owner.
 - **`memory.revision: operator`** (opt-in): a background pass where the agent's model
   judges techne's contradiction candidates. A correction the operator taught is promoted;
   one a colleague asserted is promoted only at two agrees (the asserter counts as one, and

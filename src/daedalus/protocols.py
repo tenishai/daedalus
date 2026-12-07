@@ -102,7 +102,19 @@ class MemoryStore(Protocol):
     owner=None) -> dict` with "kept", "said" and "partial", which the
     `memory.lookup` tool calls when the bundle says `memory.lookup` (#315): what
     was kept, and what was said in conversations `speaker` took part in, about a
-    topic, inside a window of UTC days, or both."""
+    topic, inside a window of UTC days, or both. The memory filter
+    (daedalus.memory.filter, #316) runs when the bundle says `memory.filter` and
+    the store has all four of
+    `unfiltered(conversation, *, owner=None) -> dict` with "lines", "through" and
+    "since", the recorded lines the filter has not read,
+    `known_to(speakers, *, conversation=None, owner=None, since=None) -> list[dict]`,
+    what memory already holds from those people, with "new" on a row the
+    remember tool saved during those lines,
+    `keep(fact, *, weight, speaker=None, own=False, people=None, conversation=None,
+    owner=None, same_as=None, settle=False) -> dict` with "id" and "outcome", one
+    weighted row after a check for the same statement, and
+    `filtered(conversation, through, *, owner=None, kept=0) -> None`, which marks
+    how far the conversation was read."""
 
     async def recall(self, query: str, k: int = 5) -> list[str]: ...
 

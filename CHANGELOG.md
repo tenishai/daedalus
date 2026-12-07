@@ -16,6 +16,30 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ### Added
 
+- **`memory.filter`: the agent keeps what is worth keeping from its
+  conversations, by itself** (issue #316, part 2). With `memory.personal: techne`,
+  `memory.record_turns: true` and `memory.filter: true`, a background lane reads
+  each recorded conversation after the reply is sent and asks a model one
+  question: what in these lines is worth keeping, and how much does it weigh.
+  Each thing kept is one row at `high`, `medium` or `low`, tagged with the person
+  who said it. Anyone who talks to the agent can be kept from. Nothing a person
+  said is thrown away for being small talk: it is kept at `low`, where
+  `memory.weighted` shows it only to the person who said it. A thing said again
+  goes one step up and never becomes a second row. What the agent worked out
+  from what people told it is kept at `medium`, marked as its own, with the
+  people it came from. Text that reads as a credential is refused. The reply
+  never waits for the lane: one conversation is read at a time, once it has
+  grown by 6 lines and a minute has passed, and once more after 90 seconds of
+  quiet. A turn with nothing in it (a greeting, thanks) costs no model call.
+  One agent asks at most 300 questions and keeps at most 200 rows a day; past
+  that, lines wait in the store, and the ceiling is logged once. A restart
+  loses nothing: how far a conversation was read is in the store. With
+  `memory.remember` also on, the tool still saves at once, so the person hears
+  it is kept in the same turn, and the lane then settles what that row weighs.
+  `memory.filter_model` names a model for the lane on the agent's own endpoint
+  and key; absent, the agent's model is used with thinking off. Trace events
+  `filter_read` (lines, kept, tokens), `filter_error` and `filter_ceiling`. A
+  colleague's ask is not read.
 - **`memory.lookup`: the agent can look up an earlier conversation by topic and
   date** (issue #315, item 5). With `memory.personal: techne`, `memory.lookup: true`
   and `memory.lookup` in `tools.allow`, the model is offered one tool,
