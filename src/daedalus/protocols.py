@@ -116,10 +116,11 @@ class MemoryStore(Protocol):
     weighted row after a check for the same statement, and
     `filtered(conversation, through, *, owner=None, kept=0) -> None`, which marks
     how far the conversation was read. A store may also have
-    `retire(row_id, *, conversation, owner=None) -> dict` with "id" and
-    "outcome" (retired or refused): the filter calls it to take out a row the
-    remember tool just saved in that conversation when it holds a secret;
-    without it the row is left."""
+    `retire(row_id, *, conversation, owner=None, through=None) -> dict` with
+    "id" and "outcome" (retired or refused): the filter calls it to take out a
+    row the remember tool just saved in that conversation when it holds a
+    secret, and to blank the lines recorded up to `through` that it was saved
+    in; without it the row is left."""
 
     async def recall(self, query: str, k: int = 5) -> list[str]: ...
 

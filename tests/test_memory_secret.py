@@ -53,11 +53,3 @@ def test_the_value_is_taken_out_and_the_sentence_stays(text, want):
 )
 def test_talk_about_secrets_is_left_as_it_is(text):
     assert secret.redact(text) == text
-
-
-def test_a_word_that_names_a_secret_is_seen():
-    assert secret.names_a_secret("U1 said the Wi-Fi passphrase is correct horse battery")
-    assert secret.names_a_secret("the API key lives in the vault")
-    assert not secret.names_a_secret("U1 has a dog named Biscuit")
-    assert secret.names_a_secret("rotate the tokens on Friday")
-    assert not secret.names_a_secret("the keyboard shipped, and so did the monkey")

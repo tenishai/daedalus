@@ -126,6 +126,52 @@ async def test_a_just_saved_row_is_taken_out_with_its_earlier_revisions(store):
     assert other["id"] and await store.recall("vault passphrase") == []
 
 
+async def test_the_lines_a_secret_row_was_saved_in_are_blanked_in_the_record(store):
+    # A code phrase in plain words: no pattern sees it at the write.
+    said = "remember that the code phrase for the side gate is two blue herons"
+    await store.record_turn("c1", TURN, owner="sub")
+    earlier = await store.unfiltered("c1", owner="sub")
+    await store.filtered("c1", earlier["through"], owner="sub", kept=1)
+    saved = await store.remember(
+        "The code phrase for the side gate is two blue herons.",
+        speaker="U1",
+        conversation="c1",
+        owner="sub",
+    )
+    turn = [
+        {"kind": "person", "text": said, "speaker": "U1"},
+        {"kind": "tool", "tool": "memory.remember", "text": 'arguments: {"fact": "' + said + '"}'},
+        {"kind": "reply", "text": "Kept: the side gate code phrase is two blue herons."},
+    ]
+    await store.record_turn("c1", turn, owner="sub")
+    new = await store.unfiltered("c1", owner="sub")
+
+    gone = await store.retire(saved["id"], conversation="c1", owner="sub", through=new["through"])
+
+    assert (gone["outcome"], gone["lines"]) == ("retired", 3)
+    back = await store.conversation("c1", owner="sub")
+    assert [(line["role"], line["text"]) for line in back["history"]] == [
+        ("user", "the freeze starts Thursday at 5pm"),
+        ("agent", "Noted."),
+        ("user", "<redacted:lowered-credential>"),
+        ("agent", "<redacted:lowered-credential>"),
+    ]
+    assert back["history"][2]["sender"] == "U1"
+    found = await store.lookup("side gate code phrase", speaker="U1", owner="sub")
+    assert "herons" not in str(found)
+    # Nowhere a reader looks: the lines, the threads and the summary techne
+    # made of them, and their search indexes.
+    with sqlite3.connect(f"file:{store.db_path}?mode=ro", uri=True) as db:
+        held = []
+        for (table,) in db.execute("select name from sqlite_master where type = 'table'"):
+            for column in [row[1] for row in db.execute(f'pragma table_info("{table}")')]:
+                held += db.execute(
+                    f'select 1 from "{table}" where cast("{column}" as text) like ?',
+                    ("%herons%",),
+                ).fetchall()
+    assert held == []
+
+
 async def test_a_row_the_tool_just_saved_takes_the_weight_the_filter_gives_it(store):
     # The order a live turn has: the tool saves while the turn runs, and the
     # turn's lines are recorded when it ends.

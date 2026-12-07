@@ -3,12 +3,13 @@
 techne redacts what has a credential's shape when it stores: a vendor's token
 prefix, `password=...`, a `--token` flag. It does not see "the password for
 the label printer is Tr0ub4dor&3". Until it does, what daedalus writes into
-the store goes through redact() first, and the memory filter asks
-names_a_secret() before it takes a row out of memory.
+the store goes through redact() first.
 
 This is a pattern and no more. It sees a value that looks made up (letters
 with digits or symbols) after a word that names a secret. A password made of
-plain words is not seen here; the filter's reader is the net for that one.
+plain words, or a secret called by another word ("the code phrase", "the
+combination"), is not seen here; the memory filter's reader is the net for
+those (memory/filter.py).
 English only. Nothing is imported: no store, no model.
 """
 
@@ -24,7 +25,6 @@ _NAMES = (
     r"pass(?:word|code|phrase)|passwd|pwd|pin|secret|api[ _-]?key|access[ _-]?key"
     r"|private[ _-]?key|token|credentials?|login"
 )
-_NAMED = re.compile(rf"(?i)\b(?:{_NAMES})s?\b")
 # The name, up to five words that are not a second verb ("for the label
 # printer"), then "is" or a colon, then one run of characters. The quote
 # before the colon is a tool call's arguments: {"password": "..."}.
@@ -70,9 +70,3 @@ def redact(text: str) -> str:
     of a recorded tool call still read as what they were. Text with no such
     value comes back unchanged."""
     return _SAID.sub(_hide, text)
-
-
-def names_a_secret(text: str) -> bool:
-    """True when `text` has a word that names a secret (password, passcode,
-    key, token, ...). It does not say the text holds one."""
-    return _NAMED.search(text) is not None

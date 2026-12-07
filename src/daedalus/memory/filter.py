@@ -17,8 +17,11 @@ saves at once, so a person who asks hears that it is kept in the same turn;
 the lane reads the same lines afterwards and settles what that row weighs.
 
 One thing is taken out of memory here, and only one: a row the tool saved
-during the lines being read, when the model says it holds a secret and the
-row's own words name one (memory/secret.py). No older row can go this way.
+during the lines being read, when the model says it holds a secret. The
+lines it was saved in are blanked in the record with it. No older row can go
+this way. A secret can be named in any words ("the code phrase", "the
+combination"), so the reader is the judge of that; what code holds to is
+which row may go.
 """
 
 from __future__ import annotations
@@ -31,8 +34,6 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
-
-from daedalus.memory.secret import names_a_secret
 
 log = logging.getLogger(__name__)
 
@@ -71,12 +72,14 @@ _NOTHING = frozenset(
 )
 _MENTION = re.compile(r"<[@#!][^>]*>")
 
-# When a conversation is read. It is due once it has grown by DUE_LINES and
-# DUE_SECONDS have passed since it was last read, and once more when nobody
-# has said anything for QUIET_SECONDS. A failed pass is tried TRIES times.
+# When a conversation is read. At once after a turn in which the remember
+# tool saved something: that row waits to be weighed, or taken out. Otherwise
+# it is due once it has grown by DUE_LINES and DUE_SECONDS have passed since it
+# was last read, and once more when nobody has said anything for
+# QUIET_SECONDS. A failed pass is tried TRIES times.
 DUE_LINES = 6
 DUE_SECONDS = 60.0
-QUIET_SECONDS = 90.0
+QUIET_SECONDS = 20.0
 TRIES = 3
 # Ceilings for one agent in one UTC day: questions put to the model, and rows
 # written from the answers. Past either, lines wait unread for the next day.
@@ -138,16 +141,20 @@ lines. It is not something said again, and that the assistant saved it does \
 not mean a person asked for it. Give its number in "same_as" with the weight \
 the person's own words call for: "high" only when they asked for it to be \
 kept, "medium" when they only said it about the work, "low" for small talk. \
-When such a row has a password, a passcode, a key, a token or another secret \
-written out in it, give its number in "same_as" with "weight": "secret": the \
-row is taken out of memory. "<redacted:...>" is where a secret was already \
-taken out; a row with only that in it is fine.
+When such a row has a secret written out in it, give its number in "same_as" \
+with "weight": "secret": the row is taken out of memory. A secret is what \
+lets someone in: a password, a passcode, a passphrase or code phrase, a PIN, \
+a door, gate, alarm or keypad code, a lock combination, the answer to a \
+security question, a key, a token, whatever words the person used for it. \
+Something that only has such a word in it (a code name, an error code, a \
+password policy, a word people agreed to say) is not one. "<redacted:...>" is \
+where a secret was already taken out; a row with only that in it is fine.
 
 Leave out: greetings and thanks; what a person asked the assistant to do just \
 now (a name, a draft, a summary, a status) when it tells nothing that will \
 matter in a later conversation; what a tool or a lookup returned; what the \
-assistant said that no person told it; and anything that looks like a \
-password, a key or a token.
+assistant said that no person told it; and any secret, as described above, \
+that a line has written out.
 
 Answer with a JSON list and nothing else, [] when nothing is worth keeping. \
 Each item:
@@ -254,9 +261,9 @@ def parse(
     statement: `settle` is set, so the store gives it this weight, and a
     sentence that says the same as such a row is that row, not a second one.
     One row is answered for once. `retire` is set, and nothing else, when
-    the answer says such a row holds a secret and the row's words name one;
-    said of any other row, or of a new sentence, it keeps nothing. An answer
-    that is not a JSON list keeps nothing and reads as not readable."""
+    the answer says such a row holds a secret; said of any other row, or of
+    a new sentence, it keeps nothing. An answer that is not a JSON list keeps
+    nothing and reads as not readable."""
     found = _json_list(reply)
     if found is None:
         return [], False
@@ -314,7 +321,7 @@ def parse(
         if row is not None and row["id"] in answered:
             continue
         if weight == SECRET:
-            if row is not None and row.get("new") and names_a_secret(row["content"]):
+            if row is not None and row.get("new"):
                 answered.add(row["id"])
                 keeps.append(
                     {
@@ -373,7 +380,8 @@ async def read_conversation(
     not seen, ask about them when a person said something, keep what comes
     back, and mark the conversation read up to there. `store` has
     `unfiltered`, `known_to`, `keep` and `filtered` (protocols card), and
-    may have `retire`: without it a row that holds a secret is left.
+    may have `retire`: without it a row that holds a secret is left. With it
+    the row goes, and the lines of this pass are blanked in the record.
 
     Returns {"lines", "asked", "readable", "outcomes", "response"}: how many
     new lines there were, whether a model was asked, whether its answer could
@@ -401,7 +409,9 @@ async def read_conversation(
         for keep in keeps:
             if keep["retire"]:
                 if retire is not None:
-                    gone = await retire(keep["same_as"], conversation=conversation, owner=owner)
+                    gone = await retire(
+                        keep["same_as"], conversation=conversation, owner=owner, through=through
+                    )
                     result["outcomes"].append(gone["outcome"])
                 continue
             if room is not None:
@@ -434,6 +444,7 @@ class _Waiting:
     read: float  # when it was last read, or first noted
     tries: int = 0
     again: float | None = None  # a failed pass is tried again at this time
+    now: bool = False  # the remember tool saved in it: read without waiting
 
 
 def _today() -> str:
@@ -445,7 +456,8 @@ class Lane:
 
     The Agent calls note() after it records a turn; the reply is already
     sent, and nothing here is awaited by a task. A conversation is read when
-    it is due (see DUE_LINES), by read_conversation(). The store's FILTER_ROW
+    it is due (see DUE_LINES), at once when the remember tool saved in the
+    turn, by read_conversation(). The store's FILTER_ROW
     says how far each conversation was read, so a restart never asks about the
     same lines twice; lines that were waiting when the process stopped are
     read with the conversation's next turn.
@@ -487,14 +499,24 @@ class Lane:
         self._wake = asyncio.Event()
         self._task: asyncio.Task | None = None
 
-    def note(self, conversation: str, *, owner: str | None = None, lines: int = 2) -> None:
-        """A recorded conversation grew by `lines`. Call from the event loop."""
+    def note(
+        self,
+        conversation: str,
+        *,
+        owner: str | None = None,
+        lines: int = 2,
+        saved: bool = False,
+    ) -> None:
+        """A recorded conversation grew by `lines`. `saved` says the remember
+        tool saved something in that turn: the conversation is read without
+        waiting. Call from the event loop."""
         now = self.clock()
         waiting = self._waiting.get((conversation, owner))
         if waiting is None:
             waiting = self._waiting[(conversation, owner)] = _Waiting(0, now, now)
         waiting.lines += lines
         waiting.last = now
+        waiting.now = waiting.now or saved
         if self._task is None or self._task.done():
             # An empty context: the lane is no part of the task that woke it,
             # so what it emits is not counted as that task's.
@@ -514,6 +536,8 @@ class Lane:
     def _due_at(self, waiting: _Waiting) -> float:
         if waiting.again is not None:
             return waiting.again
+        if waiting.now:
+            return waiting.last
         quiet = waiting.last + self.quiet_seconds
         if waiting.lines >= self.due_lines:
             return min(quiet, waiting.read + self.due_seconds)
@@ -563,6 +587,7 @@ class Lane:
             del self._waiting[key]
             return
         noted = waiting.lines
+        waiting.now = False  # a save while this pass runs sets it again
         try:
             result = await read_conversation(
                 self.store,

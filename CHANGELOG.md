@@ -29,13 +29,20 @@ Issue and pull request numbers all refer to this repository, written in full.
   from what people told it is kept at `medium`, marked as its own, with the
   people it came from. Text that reads as a credential is refused. One thing
   can be taken out of memory, and only one: a row the `memory.remember` tool
-  saved during the lines being read, when the model says it holds a secret
-  and the row's own words name one (a password, a passcode, a key, a token).
-  The row is deleted with its earlier revisions; no older row can go this
-  way, and the conversation's recorded lines are not changed. The reply
-  never waits for the lane: one conversation is read at a time, once it has
-  grown by 6 lines and a minute has passed, and once more after 90 seconds of
-  quiet. A turn with nothing in it (a greeting, thanks) costs no model call.
+  saved during the lines being read, when the model says it holds a secret,
+  whatever word the person used for it (a password, a code phrase, a lock
+  combination, a door code). The model is the judge of that; code holds to
+  which row may go: no older row, no row the lane kept by itself, no row of
+  another conversation. The row is deleted with its earlier revisions, and
+  the lines recorded in that pass (what the person said, the tool call, the
+  reply) are blanked to a redaction marker, with the thread text techne made
+  of them rebuilt, so neither a thread read back nor `memory.lookup` shows
+  the secret again. Lines an earlier pass already read are not changed. It
+  is not a scrub of the database file. The reply never waits for the lane:
+  one conversation is read at a time, at once after a turn in which
+  `memory.remember` saved, else once it has grown by 6 lines and a minute
+  has passed, and once more after 20 seconds of quiet. A turn with nothing
+  in it (a greeting, thanks) costs no model call.
   One agent asks at most 300 questions and keeps at most 200 rows a day; past
   that, lines wait in the store, and the ceiling is logged once. A restart
   loses nothing: how far a conversation was read is in the store. With
@@ -53,8 +60,9 @@ Issue and pull request numbers all refer to this repository, written in full.
   a statement saved by `memory.remember` (the tool's result tells the model,
   so it can tell the person), and a row the filter would keep (refused). It
   is a pattern, in English: a made-up looking value after a word that names
-  a secret. A password made of plain words is not seen by it; with
-  `memory.filter` on, the lane's reader is the second net for that one.
+  a secret. A password made of plain words, or a secret called by another
+  word, is not seen by it; with `memory.filter` on, the lane's reader is the
+  second net for those.
 - **`memory.lookup`: the agent can look up an earlier conversation by topic and
   date** (issue #315, item 5). With `memory.personal: techne`, `memory.lookup: true`
   and `memory.lookup` in `tools.allow`, the model is offered one tool,

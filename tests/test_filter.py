@@ -14,7 +14,7 @@ from daedalus.agent import Agent
 from daedalus.bundle import Bundle
 from daedalus.memory import filter as memory_filter
 from daedalus.memory.filter import Lane, parse, question, says_nothing
-from daedalus.protocols import LLMResponse
+from daedalus.protocols import LLMResponse, ToolCall
 from daedalus.task import VERIFIED_SUB_KEY, Message, Task, TaskState
 from tests.fakes import ScriptedLLM
 
@@ -155,19 +155,23 @@ def test_a_short_word_meets_its_longer_form():
     assert readable and [keep["fact"] for keep in keeps] == ["U1 has a dog named Biscuit."]
 
 
-def test_only_a_just_saved_row_that_names_a_secret_can_be_taken_out():
+def test_only_a_just_saved_row_can_be_taken_out_whatever_the_secret_is_called():
     known = [
         {"id": 6, "content": "The printer password is correct horse battery.", "new": True},
         {"id": 7, "content": "U1 said the vault passphrase is open sesame."},
-        {"id": 8, "content": "U1 has a dog named Biscuit.", "new": True},
+        # No word a pattern would know: the reader is the judge of this one.
+        {"id": 8, "content": "The code phrase for the side gate is two blue herons.", "new": True},
     ]
-    gone = [{"weight": "secret", "same_as": row, "fact": ""} for row in (6, 7, 8, 6)]
+    gone = [{"weight": "secret", "same_as": row, "fact": ""} for row in (6, 7, 8, 6, 99)]
     said = {"weight": "secret", "fact": "U1 said the freeze password is on Thursday."}
 
     keeps, readable = parse(answer(*gone, said), LINES, known)
 
     assert readable
-    assert [(k["same_as"], k["retire"], k["fact"]) for k in keeps] == [(6, True, "")]
+    assert [(k["same_as"], k["retire"], k["fact"]) for k in keeps] == [
+        (6, True, ""),
+        (8, True, ""),
+    ]
 
 
 def test_an_answer_that_is_not_a_list_keeps_nothing():
@@ -194,8 +198,8 @@ async def test_a_row_taken_out_is_not_counted_as_kept():
     class Retiring(LinesStore):
         gone: list = []
 
-        async def retire(self, row_id, *, conversation, owner=None) -> dict:
-            self.gone.append((row_id, conversation, owner))
+        async def retire(self, row_id, *, conversation, owner=None, through=None) -> dict:
+            self.gone.append((row_id, conversation, owner, through))
             return {"id": row_id, "outcome": "retired"}
 
     known = [{"id": 6, "content": "The printer password is correct horse battery.", "new": True}]
@@ -208,7 +212,8 @@ async def test_a_row_taken_out_is_not_counted_as_kept():
     # A store with no `retire` leaves the row, and the pass still completes.
     left = await memory_filter.read_conversation(plain, ScriptedLLM(reply), "c1", agent="pilot")
 
-    assert store.gone == [(6, "c1", "sub")]
+    # The store is told how far the pass read: those lines are blanked with the row.
+    assert store.gone == [(6, "c1", "sub", 2)]
     assert (store.kept, store.marks) == ([], [("c1", 2, "sub", 0)])
     assert [(e["kept"], e["retired"], e["refused"]) for e in seen] == [(0, 1, 0)]
     assert made.keeps == 0
@@ -268,6 +273,22 @@ async def test_the_lane_waits_until_a_conversation_is_due():
     await asyncio.sleep(0.05)
 
     assert store.marks == []
+    await made.aclose()
+
+
+async def test_a_turn_the_tool_saved_in_is_read_without_waiting():
+    store = LinesStore()
+    made, seen = lane(store, ScriptedLLM(answer(KEEP)), quiet_seconds=60.0, due_seconds=60.0)
+
+    made.note("c1", saved=True)
+    await made._task
+
+    assert store.marks == [("c1", 2, None, 1)]
+    # Read once: the next turn of that conversation waits like any other.
+    store.lines.append({"role": "user", "who": "U1", "when": "", "text": "and the rota is Lee"})
+    made.note("c1")
+    await asyncio.sleep(0.05)
+    assert len(store.marks) == 1
     await made.aclose()
 
 
@@ -338,6 +359,34 @@ async def test_after_a_recorded_turn_the_agent_wakes_the_lane(tmp_path):
     ]
     read = [e for e in events if e["type"] == "filter_read"]
     assert [(e["lines"], e["kept"], e["input_tokens"]) for e in read] == [(2, 1, 40)]
+    await agent.aclose()
+
+
+async def test_a_turn_the_agent_saved_in_is_read_at_once(tmp_path):
+    class Remembering(LinesStore):
+        async def remember(self, fact, *, speaker=None, conversation=None, owner=None) -> dict:
+            return {"id": 6, "outcome": "saved"}
+
+    store = Remembering([])
+    call = ToolCall(id="1", name="memory__remember", arguments={"fact": "Lee owns the rota."})
+    llm = ScriptedLLM(LLMResponse(text="", tool_calls=[call]), "Kept.", answer())
+    (tmp_path / "agent.yaml").write_text(
+        "name: pilot\nmodel:\n  id: m\n"
+        "tools:\n  provider: none\n  allow:\n    - memory.remember\n"
+        "memory:\n  personal: techne\n  record_turns: true\n  filter: true\n  remember: true\n"
+    )
+    (tmp_path / "agent-card.json").write_text("{}")
+    (tmp_path / "persona.md").write_text("You are pilot.")
+    agent = Agent(Bundle.load(tmp_path), llm=llm, memory=store)
+    task = Task(
+        context_id="c1", history=[Message(role="user", text="remember Lee owns the rota")]
+    )
+
+    await agent.handle_task(task)
+    # The quiet wait is left as shipped: only the save gets this read in time.
+    await asyncio.wait_for(agent._filter_lane._task, 2)
+
+    assert [mark[:2] for mark in store.marks] == [("c1", 2)]
     await agent.aclose()
 
 

@@ -1085,12 +1085,18 @@ class Agent:
             return
         self._emit("turn_recorded", rows=len(rows))
         # The reply is sent and the turn is in the store: tell the filter's
-        # lane the conversation grew (#316). A colleague's ask has no person
-        # behind it, so it is not read.
+        # lane the conversation grew (#316), and whether the remember tool
+        # saved in this turn: that row is weighed, or taken out, without
+        # waiting. A colleague's ask has no person behind it, so it is not read.
         if self._filter_lane is not None and not (speaker or "").startswith("agent:"):
+            from daedalus.tools.memory import REMEMBER_TOOL
+
             said = sum(row["kind"] != TOOL for row in rows)
             self._filter_lane.note(
-                task.context_id or task.id, owner=task.metadata.get(VERIFIED_SUB_KEY), lines=said
+                task.context_id or task.id,
+                owner=task.metadata.get(VERIFIED_SUB_KEY),
+                lines=said,
+                saved=any(row.get("tool") == REMEMBER_TOOL for row in rows),
             )
 
     def _filter_lane_from_spec(self, *, given: bool):

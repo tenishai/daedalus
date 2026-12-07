@@ -114,6 +114,17 @@ def _said(row: dict) -> tuple[str, str | None, str] | None:
     return "user", None, content
 
 
+def _read_through(rows: list[dict]) -> int:
+    """The id of the last line the filter marked as read in these rows of one
+    conversation, 0 when it has read none."""
+    read = 0
+    for row in rows:
+        if row.get("tool_name") == FILTER_ROW:
+            found = re.search(r"through (\d+)", str(row.get("content") or ""))
+            read = max(read, int(found.group(1))) if found else read
+    return read
+
+
 def _in_order(rows: list[dict]) -> list[dict]:
     # techne's timestamp counts whole seconds; the row id settles the order
     # inside one.
@@ -794,12 +805,18 @@ class TechneMemoryStore:
         return {"id": new, "outcome": "lowered" if lower else "raised"}
 
     async def retire(
-        self, row_id: int, *, conversation: str, owner: str | None = None
+        self,
+        row_id: int,
+        *,
+        conversation: str,
+        owner: str | None = None,
+        through: int | None = None,
     ) -> dict:
         """Take one row out of memory because it holds a secret (#316).
         Returns {"id", "outcome"}: "retired", or "refused" when the row is
         not one this may take: only a live row the remember tool saved in
         `conversation`, which no pass of the filter has settled, can go.
+        "lines" is how many recorded lines were blanked with it.
 
         The row is deleted, with the earlier revisions that say the same:
         the words themselves must go, so nothing is kept behind a newer
@@ -807,11 +824,66 @@ class TechneMemoryStore:
         prompt returns the row. SQLite does not wipe a deleted row's bytes
         from its file, and a replica keeps older copies, so this is not a
         scrub: a secret that reached the store should still be changed.
-        The conversation's recorded lines are not touched here. Raises on
-        failure; the filter logs it."""
-        return await asyncio.to_thread(self._retire, row_id, conversation, owner)
 
-    def _retire(self, row_id: int, conversation: str, owner: str | None) -> dict:
+        The row was saved in the lines the filter is reading, and those
+        lines say the secret too: the person's message, the tool call, often
+        the reply. With `through` (the last line of the pass, as
+        unfiltered() gave it) every line recorded in `conversation` after
+        the filter's last mark and up to `through` is replaced with the
+        redaction marker, a person's line keeping who spoke, and techne
+        works out the conversation's threads and summary again from what is
+        left. So a lookup, a thread read back after a restart and the next
+        pass read the marker. What else those lines said is gone from the
+        record; what the filter kept from them stays as rows. Lines an
+        earlier pass already read are not changed. Raises on failure; the
+        filter logs it."""
+        return await asyncio.to_thread(self._retire, row_id, conversation, owner, through)
+
+    def _blank_lines(self, conversation: str, owner: str | None, through: int) -> int:
+        from techne.core.database import connect
+        from techne.core.state import get_observations
+        from techne.lifecycle import redetect_threads
+
+        session = session_id(conversation, owner)
+        rows = get_observations(self.db_path, session)
+        read = _read_through(rows)
+        blanked = []
+        for row in rows:
+            if not read < int(row.get("id") or 0) <= through:
+                continue
+            if row.get("tool_name") == FILTER_ROW:
+                continue
+            content = str(row.get("content") or "")
+            said = _said(row)
+            blank = secret.MARK
+            if said is not None and said[0] == "user" and said[1]:
+                blank = f"{SPEAKER_PREFIX}{said[1]}\n{secret.MARK}"
+            if content != blank:
+                # techne's own rule for a line redacted after the write
+                # (core/scrub.py): the hash of what it was, kept once.
+                was = hashlib.sha256(content.encode()).hexdigest()
+                blanked.append((blank, was, int(row["id"])))
+        if blanked:
+            conn = connect(self.db_path)
+            try:
+                conn.executemany(
+                    "UPDATE observations SET content = ?, "
+                    "content_hash = COALESCE(content_hash, ?) WHERE id = ?",
+                    blanked,
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        # The threads and the summary techne made of this conversation quote
+        # its lines; this replaces them from what the lines say now. Also with
+        # nothing left to blank: a try that stopped after the update left them
+        # as they were.
+        redetect_threads(self._capture_config(), session)
+        return len(blanked)
+
+    def _retire(
+        self, row_id: int, conversation: str, owner: str | None, through: int | None = None
+    ) -> dict:
         from techne.core import knowledge
         from techne.core.database import connect
 
@@ -835,9 +907,12 @@ class TechneMemoryStore:
                 look += same
         finally:
             conn.close()
+        # The lines first, the row last: when this raises part way the row is
+        # still there, so the lane's next try comes back here and finishes.
+        lines = self._blank_lines(conversation, owner, through) if through else 0
         for old in [*behind, row_id]:
             knowledge.delete(self.db_path, old)
-        return {"id": row_id, "outcome": "retired"}
+        return {"id": row_id, "outcome": "retired", "lines": lines}
 
     async def known_to(
         self,
@@ -915,11 +990,7 @@ class TechneMemoryStore:
         if not self.db_path.exists():
             return {"lines": [], "through": None, "since": ""}
         rows = _in_order(get_observations(self.db_path, session_id(conversation, owner)))
-        read = 0
-        for row in rows:
-            if row.get("tool_name") == FILTER_ROW:
-                found = re.search(r"through (\d+)", str(row.get("content") or ""))
-                read = max(read, int(found.group(1))) if found else read
+        read = _read_through(rows)
         lines: list[dict] = []
         through = None
         since = ""

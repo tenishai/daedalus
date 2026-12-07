@@ -231,8 +231,10 @@ and gateway issue-tracker tools; it needs those two blocks on.
   and stays one row. Nothing waits on the lane, a greeting costs no model call, and
   one agent asks at most 300 questions and keeps at most 200 rows a day. With
   `memory.remember` on as well, "remember this" still saves at once and the lane
-  settles what that row weighs; when the row turns out to hold a secret, the lane
-  takes it out again, the one thing it ever removes. `memory.filter_model` names a smaller model for the
+  settles what that row weighs, within seconds of the reply; when the row turns
+  out to hold a secret (a password, a code phrase, a lock combination), the lane
+  takes it out again and blanks the lines it was said in, the one thing it ever
+  removes. `memory.filter_model` names a smaller model for the
   lane on the agent's own endpoint and key; a very small model answers the question
   less reliably, so try it on your own conversations first. Turn `memory.weighted`
   on with it, so low rows are shown only to the person who said them. Reach for it
