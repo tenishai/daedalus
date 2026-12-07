@@ -11,6 +11,7 @@ import daedalus
 from daedalus.agent import Agent, usage_text
 from daedalus.bundle import BundleError
 from daedalus.llm import LLMError
+from daedalus.memory.secret import redact
 from daedalus.scaffold import create_bundle
 from daedalus.task import TaskState
 from daedalus.transports.cli import CliApprover, CliTransport, run_once
@@ -122,9 +123,11 @@ def _print_event(event: dict) -> None:
         names = ", ".join(event["names"]) or "none (empty allowlist or no provider)"
         click.echo(f"  [tools] offering: {names}")
     elif kind == "tool_call":
-        click.echo(f"  [tool] → {event['name']} {_short(json.dumps(event['arguments']))}")
+        # The log outlives the conversation and is read by more people (#316).
+        said = redact(json.dumps(event["arguments"]))
+        click.echo(f"  [tool] → {event['name']} {_short(said)}")
     elif kind == "tool_result":
-        click.echo(f"  [tool] ← {_short(event['content'])}")
+        click.echo(f"  [tool] ← {_short(redact(event['content']))}")
     elif kind == "reasoning":
         click.echo(f"  [think] {_short(event['text'])}")
     elif kind == "salvage":

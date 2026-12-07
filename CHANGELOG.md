@@ -188,6 +188,17 @@ Issue and pull request numbers all refer to this repository, written in full.
   nothing set it, so an operator ships an index as two files beside `techne.db`. The guide
   `daedalus guide diary` says how to seed a specialist from one.
 
+### Fixed
+
+- **`thinking: {mode: off}` no longer fails every call to a hosted model behind an
+  OpenAI-compatible proxy.** On an `openai/` route, off sends the body field that
+  Qwen-style servers read (`chat_template_kwargs`). A proxy in front of a hosted model
+  refuses a body with that field, so every call failed, and with it the memory
+  filter, which asks with thinking off (issue #316). A refusal that names the field
+  is now answered by asking once more without it, and the client stops sending it.
+- **A tool call's arguments and result are printed to the log with the value of a
+  secret said in a sentence taken out**, as they are stored (issue #316).
+
 ## [0.11.1] — 2026-12-02
 
 ### Fixed

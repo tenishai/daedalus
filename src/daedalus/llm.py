@@ -72,7 +72,11 @@ def is_spend_refusal(text: str) -> bool:
 #               models, which read `chat_template_kwargs.enable_thinking` from the body.
 #               off sends False, on sends True (max_tokens raised by N, since vLLM counts
 #               the think-trace against it), auto sends nothing: whether the model
-#               reasons at all is unknown from its id.
+#               reasons at all is unknown from its id. A proxy in front of a hosted
+#               model refuses a body with a field it does not know, and the id does
+#               not say which kind of server answers. So a refusal that names the
+#               field is answered by asking again without it, and the client stops
+#               sending it (`_refuses_template_kwargs` below).
 _THINKING_ROUTES: tuple[tuple[str, tuple[tuple[str, str | None], ...]], ...] = (
     (
         "anthropic",
@@ -142,6 +146,22 @@ def thinking_kwargs(
                 max_tokens + budget,
             )
     return {}, max_tokens
+
+
+def _refuses_template_kwargs(exc: Exception, kwargs: dict) -> bool:
+    """Whether the provider refused this request for the `chat_template_kwargs` it
+    carried. The words are the contract: every server that refuses the field names
+    it, and the status code differs between them."""
+    return (
+        "chat_template_kwargs" in (kwargs.get("extra_body") or {})
+        and "chat_template_kwargs" in str(exc)
+    )
+
+
+def _without_template_kwargs(kwargs: dict) -> dict:
+    body = {k: v for k, v in kwargs["extra_body"].items() if k != "chat_template_kwargs"}
+    rest = {k: v for k, v in kwargs.items() if k != "extra_body"}
+    return {**rest, "extra_body": body} if body else rest
 
 
 #: Sampling fields litellm passes as top-level kwargs on every route it maps them for.
@@ -305,7 +325,20 @@ class LiteLLMClient:
         if self.timeout is not None:
             kwargs["timeout"] = self.timeout
         try:
-            response = await litellm.acompletion(**kwargs)
+            try:
+                response = await litellm.acompletion(**kwargs)
+            except Exception as exc:
+                if not _refuses_template_kwargs(exc, kwargs):
+                    raise
+                # A hosted model behind an OpenAI-compatible proxy: it has no chat
+                # template to switch. Ask again without the field, and not send it
+                # again from this client.
+                log.info(
+                    "%s refused chat_template_kwargs; thinking is left to the model", self.model
+                )
+                self.thinking_kwargs = _without_template_kwargs(self.thinking_kwargs)
+                kwargs = _without_template_kwargs(kwargs)
+                response = await litellm.acompletion(**kwargs)
         except Exception as exc:
             if is_spend_refusal(str(exc)):
                 raise SpendLimitReached(f"{self.model}: {exc}") from exc
