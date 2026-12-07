@@ -33,6 +33,7 @@ from daedalus.guardrails import (
     write_live,
 )
 from daedalus.llm import SPEND_LIMIT_REPLY, SpendLimitReached
+from daedalus.memory import reading
 from daedalus.memory.learnings import LEARNINGS_MARKER
 from daedalus.memory.teach import (
     DEFAULT_OPERATOR_SUBS,
@@ -572,6 +573,27 @@ class Agent:
             found = [{"content": c, "source": "local"} for c in await self.memory.recall(query)]
         return [hit for hit in found if isinstance(hit, dict) and hit.get("content")]
 
+    async def _read_memory(self, query: str, speaker: str | None) -> tuple[list[dict], dict | None]:
+        """The search hits for this message and, when the bundle says
+        `memory.weighted: true` and the store has `reading` (#315), the rows that
+        are in the prompt whatever the message: what the agent always keeps in
+        mind and what the person speaking told it. Without the switch this is
+        _recall and None, and the prompt is built as before."""
+        read = getattr(self.memory, "reading", None)
+        if not self.bundle.spec.memory.weighted or read is None:
+            return await self._recall(query), None
+        got = await read(query, speaker=speaker, always_chars=reading.ALWAYS_CHARS)
+
+        def rows(key: str) -> list[dict]:
+            return [r for r in got.get(key) or [] if isinstance(r, dict) and r.get("content")]
+
+        kept = {"always": rows("always"), "person": rows("person"), "speaker": speaker}
+        hits = rows("hits")
+        self._emit(
+            "memory_read", always=len(kept["always"]), person=len(kept["person"]), hits=len(hits)
+        )
+        return hits, kept
+
     async def _publish_memory(self) -> None:
         """Send this task's tagged facts to the team pool, once, at task end (#228).
         A store without publish() (NoMemory, a test fake) has nothing to send."""
@@ -905,14 +927,16 @@ class Agent:
         current_delegation_depth.set(_inbound_depth(task, DEPTH_KEY))
         current_consult_asker.set(_inbound_asker(task, ASKED_BY_KEY))
         room_sender = _label_room_sender(task, self.operator_subs)
-        # Who memory.remember keeps a statement for (#316): the transport's id
-        # for the person who sent the newest message, else the room's believed
-        # sign-in. Never a name the model read out of the text.
+        # Who memory.remember keeps a statement for (#316), and whose kept rows
+        # this turn reads (#315): the transport's id for the person who sent the
+        # newest message, else the room's believed sign-in. Never a name the
+        # model read out of the text.
+        speaker = _newest_sender(task) or room_sender
         current_asking.set(
             Asking(
                 conversation=task.context_id or task.id,
                 owner=task.metadata.get(VERIFIED_SUB_KEY),
-                speaker=_newest_sender(task) or room_sender,
+                speaker=speaker,
             )
         )
         # A BACKGROUND TASK SPAWNED BELOW THIS LINE INHERITS THE DEPTH, because
@@ -952,7 +976,7 @@ class Agent:
         query = task.metadata.get(RECALL_KEY)
         if not (isinstance(query, str) and query.strip()):
             query = task.user_text()
-        recalled = await self._recall(query)
+        recalled, kept = await self._read_memory(query, speaker)
         if recalled:
             self._emit("recall", count=len(recalled))
         # The per-answer colleague limits (#149) start HERE, after the system-task
@@ -967,7 +991,7 @@ class Agent:
         tools_token = current_turn_tools.set(turn_tools)
         try:
             result = await self._loop(
-                task, self._messages(task, recalled, notices=pre.notices)
+                task, self._messages(task, recalled, notices=pre.notices, kept=kept)
             )
         finally:
             current_recorder.reset(token)
@@ -1717,7 +1741,11 @@ class Agent:
             )
 
     def _messages(
-        self, task: Task, recalled: list[dict], notices: list[str] | None = None
+        self,
+        task: Task,
+        recalled: list[dict],
+        notices: list[str] | None = None,
+        kept: dict | None = None,
     ) -> list[dict]:
         # The model has no clock of its own: without this line one agent said it
         # didn't know the date and another invented one (issue #171). Read when the
@@ -1735,14 +1763,27 @@ class Agent:
         system = self.bundle.persona
         if self._rules.text:
             system += f"\n\n{self._rules.text}"
+        # `kept` is None unless the bundle says memory.weighted (#315). What the
+        # agent always keeps in mind changes only when a row is saved or
+        # confirmed, so it goes above the clock, with the parts of the prompt
+        # that are the same from one task to the next.
+        always = reading.always_block(kept["always"]) if kept else ""
+        if always:
+            system += f"\n\n{always}"
         system += f"\n\n{_CLOCK_HEADING}\n" + _clock_lines(now)
         index = self._skills_index()
         if index:
             system += index
+        person = (
+            reading.person_block(kept["speaker"], kept["person"], kept["always"]) if kept else ""
+        )
+        if person:
+            system += f"\n\n{person}"
         if recalled:
-            system += f"\n\n{_RECALL_HEADING}\n{_RECALL_INTRO}\n" + "\n".join(
-                f"- {_provenance(hit)} {hit['content']}" for hit in recalled
-            )
+            lines = [f"- {_provenance(hit)} {hit['content']}" for hit in recalled]
+            if kept is not None:
+                lines = reading.hit_lines(lines)
+            system += f"\n\n{_RECALL_HEADING}\n{_RECALL_INTRO}\n" + "\n".join(lines)
         # Where the conversation is happening, when a transport says so. The
         # Slack transport stamps its wake mode (an enum, never free text: task
         # metadata rides in from the wire on a2a, so only a known value turns

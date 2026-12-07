@@ -195,6 +195,16 @@ and gateway issue-tracker tools; it needs those two blocks on.
   queue and nothing to approve. List `memory.remember` in `tools.allow`, as for any
   tool. It is not offered while the agent answers a colleague. Reach for it when:
   people should be able to teach the agent in the conversation they are already in.
+- **`memory.weighted: true`** (with `memory.personal: techne`, off by default): the
+  agent reads its memory by weight, inside fixed ceilings. What it keeps at techne's
+  top confidence (what people asked it to remember, what was confirmed) is in every
+  prompt, whether or not a search for the message would have found it. What the
+  person speaking told it earlier, small talk included, is in that person's prompt
+  and nobody else's. The search for the message runs as before, with long rows cut
+  and marked, and a low-confidence row that names other people is left out. The
+  three parts are held to 2,000, 600 and 4,000 characters, so the prompt does not
+  grow with the store. No model call is added. Reach for it when: the agent should
+  know what it was told without being asked the right question.
 - **`memory.revision: operator`** (opt-in): a background pass where the agent's model
   judges techne's contradiction candidates. A correction the operator taught is promoted;
   one a colleague asserted is promoted only at two agrees (the asserter counts as one, and

@@ -86,10 +86,14 @@ class MemoryStore(Protocol):
     `publish() -> dict`, which the Agent calls once at task end (#228),
     `record_turn(conversation, rows, *, owner=None)`, which the Agent calls after
     a completed task when the bundle says `memory.record_turns` (#192; the rows
-    are daedalus.memory.turns.turn_rows), and
+    are daedalus.memory.turns.turn_rows),
     `remember(fact, *, speaker=None, conversation=None, owner=None) -> dict` with
     "id" and "outcome" (saved, confirmed or raised), which the `memory.remember`
-    tool calls when the bundle says `memory.remember` (#316)."""
+    tool calls when the bundle says `memory.remember` (#316), and
+    `reading(query, *, speaker=None, k=5, always_chars=2000) -> dict` with
+    "always", "person" and "hits", which the Agent calls in place of recall when
+    the bundle says `memory.weighted` (#315; daedalus.memory.reading holds the
+    ceilings and renders the rows)."""
 
     async def recall(self, query: str, k: int = 5) -> list[str]: ...
 

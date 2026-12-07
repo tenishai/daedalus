@@ -696,6 +696,19 @@
           "title": "Remember",
           "default": false
         },
+        "weighted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Weighted",
+          "default": false
+        },
         "team": {
           "const": "none",
           "default": "none",

@@ -608,6 +608,12 @@ class MemorySpec(_WarnExtra):
     # already there. Off by default. `tools.allow` still decides whether the
     # model sees the tool, as for any tool. Needs `personal: techne`.
     remember: bool = False
+    # Read memory by weight, inside fixed ceilings (#315): the rows kept at top
+    # confidence are in every prompt, the rows the person speaking told the agent
+    # are in theirs, and the search hits have a ceiling, with long rows cut and
+    # another person's low-confidence rows left out. Off by default: the prompt
+    # is then built as before. Needs `personal: techne`.
+    weighted: bool = False
     # Reserved (#111): only "none" is accepted. "outbox" used to validate and do
     # nothing, because the team sync outbox (docs/design.md section 7) was never
     # built; it is rejected below rather than silently ignored.
@@ -649,6 +655,16 @@ class MemorySpec(_WarnExtra):
                 "memory.remember is on but memory.personal is "
                 f"{self.personal!r}, so there is no store to keep anything in; set "
                 "`personal: techne` or remove `remember`"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _weighted_needs_a_store(self):
+        if self.weighted and self.personal != "techne":
+            raise ValueError(
+                "memory.weighted is on but memory.personal is "
+                f"{self.personal!r}, so there is no store to read from; set "
+                "`personal: techne` or remove `weighted`"
             )
         return self
 

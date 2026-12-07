@@ -32,6 +32,11 @@ REMEMBER_SOURCE = "person"
 SPEAKER_TAG = "speaker:"
 # How many search hits are compared with a statement before it is written.
 _SAME_FACT_ROWS = 10
+# reading() (#315): how many of one person's rows are ranked, and how many search
+# rows are fetched for each one kept, since some are left out after the search.
+_PERSON_ROWS = 200
+_PERSON_KEPT = 20
+_SEARCH_SPARE = 4
 
 
 def _normal(text: str) -> str:
@@ -42,6 +47,16 @@ def _normal(text: str) -> str:
 
 def _tags(value: str | None) -> list[str]:
     return [tag.strip() for tag in (value or "").split(",") if tag.strip()]
+
+
+def speaker_tag(speaker: str | None) -> str:
+    """The tag a kept row names a person by, or "" without one. A comma or a
+    space in the id would split the tag, so both are taken out."""
+    return f"{SPEAKER_TAG}{''.join(speaker.replace(',', ' ').split())}" if speaker else ""
+
+
+def _speakers(tags: str | None) -> list[str]:
+    return [tag[len(SPEAKER_TAG) :] for tag in _tags(tags) if tag.startswith(SPEAKER_TAG)]
 
 
 def session_id(conversation: str, owner: str | None = None) -> str:
@@ -75,6 +90,10 @@ class TechneMemoryStore:
 
     remember() = keep what a person asked the agent to remember, after checking
     the store for the same statement (#316). The `memory.remember` tool calls it.
+
+    reading() = what a turn reads when the bundle says `memory.weighted: true`
+    (#315): the rows kept at top confidence, the rows the person speaking told
+    the agent, and the search hits without another person's low-confidence rows.
     """
 
     def __init__(
@@ -182,7 +201,7 @@ class TechneMemoryStore:
         from techne.core import knowledge
 
         fact = fact.strip()
-        tag = f"{SPEAKER_TAG}{''.join(speaker.replace(',', ' ').split())}" if speaker else ""
+        tag = speaker_tag(speaker)
         provenance = None
         if conversation:
             # The session build 1 records this conversation under (#192), so a
@@ -280,19 +299,112 @@ class TechneMemoryStore:
     def _recall_hits(self, query: str, k: int) -> list[dict]:
         return self._local_hits(query, k) + self._remote_hits(query, k)
 
-    def _local_hits(self, query: str, k: int) -> list[dict]:
+    async def reading(
+        self,
+        query: str,
+        *,
+        speaker: str | None = None,
+        k: int = 5,
+        always_chars: int = 2000,
+    ) -> dict:
+        """What one turn reads (#315), as {"always", "person", "hits"}.
+
+        always: the live rows at top confidence that techne's own selection
+        fits in `always_chars`, in its order (confirmed recently first), each
+        {"id", "content", "speakers"}. It does not depend on the message.
+        person: up to 20 rows tagged with `speaker`, heaviest and newest first
+        by techne's decay score, each {"id", "content", "when"}; low
+        confidence counts here. A row already in `always` is not repeated.
+        hits: recall_hits' rows, without the rows already in `always` or
+        `person`, and without a low-confidence row that names other people
+        and not `speaker`, so one person's small talk stays out of another
+        person's conversation.
+
+        Never raises: a part that fails is logged and comes back empty. No
+        model is called, and no vector is computed for the first two parts."""
+        return await asyncio.to_thread(self._reading, query, speaker, k, always_chars)
+
+    def _reading(self, query: str, speaker: str | None, k: int, always_chars: int) -> dict:
+        def part(name: str, read) -> list[dict]:
+            try:
+                return read()
+            except Exception:
+                log.warning("reading memory (%s) failed; left out", name, exc_info=True)
+                return []
+
+        always = part("always", lambda: self._always(always_chars))
+        seen = {row["id"] for row in always}
+        person = part("person", lambda: self._told_by(speaker, seen)) if speaker else []
+        seen |= {row["id"] for row in person}
+        hits: list[dict] = []
+        if query.strip():
+            hits = part("search", lambda: self._local_hits(query, k, viewer=speaker, skip=seen))
+            hits += part("other stores", lambda: self._remote_hits(query, k))
+        return {"always": always, "person": person, "hits": hits}
+
+    def _half_life(self) -> float:
+        return float(self._config().knowledge_confidence_half_life_days)
+
+    def _always(self, chars: int) -> list[dict]:
+        from techne.core.egress import select_tier0_injection
+
+        rows = select_tier0_injection(
+            self.db_path, char_budget=chars, half_life_days=self._half_life()
+        )
+        return [
+            {"id": row["id"], "content": row["content"], "speakers": _speakers(row["tags"])}
+            for row in rows
+        ]
+
+    def _told_by(self, speaker: str, skip: set[int]) -> list[dict]:
+        from techne.core import knowledge
+
+        tag = speaker_tag(speaker)
+        half_life = self._half_life()
+        # list_entries matches a tag as text, so `speaker:U1` also finds
+        # `speaker:U12`: the tag is checked whole afterwards.
+        rows = [
+            row
+            for row in knowledge.list_entries(self.db_path, tags=tag, limit=_PERSON_ROWS)
+            if tag in _tags(row.get("tags")) and row["id"] not in skip
+        ]
+
+        def weight(row: dict) -> float:
+            numeric = knowledge.CONFIDENCE_NUMERIC.get(row.get("confidence"), 0.6)
+            return knowledge.decay_score(numeric, row.get("updated_at"), half_life)
+
+        rows.sort(key=weight, reverse=True)
+        return [
+            {"id": row["id"], "content": row["content"], "when": row.get("created_at")}
+            for row in rows[:_PERSON_KEPT]
+        ]
+
+    def _local_hits(
+        self,
+        query: str,
+        k: int,
+        *,
+        viewer: str | None = None,
+        skip: set[int] | None = None,
+    ) -> list[dict]:
         """This agent's knowledge, through techne search as before #228, but without
         soft-archived rows, as techne_recall leaves them out (#233). techne_recall's
         local page mixes in observations and threads, which could fill it and push
-        every memory out (Prudence, PR 230)."""
+        every memory out (Prudence, PR 230).
+
+        `skip` is given only by reading() (#315). With it, the rows in it are
+        left out, and so is a low-confidence row tagged with other people and
+        not with `viewer`; spare rows are fetched so k can still be kept."""
         from techne.core import knowledge, search
 
+        weighted = skip is not None
+        mine = speaker_tag(viewer)
         hits: list[dict] = []
         rows = search.search(
             self.db_path,
             query,
             table="knowledge",
-            limit=k,
+            limit=k * _SEARCH_SPARE if weighted else k,
             use_vectors=self.use_vectors,
             include_archived=False,
         )
@@ -300,6 +412,15 @@ class TechneMemoryStore:
             content = row.get("content")
             if not content:
                 continue
+            if weighted:
+                if len(hits) >= k:
+                    break
+                if row.get("id") in skip:
+                    continue
+                tags = _tags(row.get("tags"))
+                said_by_others = any(tag.startswith(SPEAKER_TAG) for tag in tags)
+                if row.get("confidence") == "low" and said_by_others and mine not in tags:
+                    continue
             if row.get("id") is not None:
                 # search() clips a row to 500 characters, unmarked; a whole-file skill
                 # procedure read through that clip is a summary posing as the

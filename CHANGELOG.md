@@ -16,6 +16,24 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ### Added
 
+- **`memory.weighted`: what the agent was told is in the prompt, inside fixed
+  ceilings** (issue #315, items 1, 3 and 4, and where item 2's block goes). With
+  `memory.personal: techne` and `memory.weighted: true`, the memory part of the
+  system prompt becomes three blocks. `## What you always keep in mind` holds the
+  rows kept at confidence `high`, chosen and ordered by techne's own selection for
+  what to load at the start of a session, whatever the message asks; it sits after
+  the owners' rules and above the clock, and a row ends with the id of who said it.
+  `## The person speaking` holds a few rows tagged with the id of whoever sent the
+  newest message, low confidence included, and tells the model to bring them up
+  with that person only. `## What you remember` is the search as before, less the
+  rows already shown and less a `low` row that names other people. The blocks are
+  held to 2,000, 600 and 4,000 characters of row text (one row to 240, one search
+  hit to 1,500), a cut row ends ` [clipped]`, and rows past a ceiling are left out,
+  so the size of the prompt does not follow the size of the store. The two kept
+  blocks are plain reads of the store: no embedding and no model call. A part that
+  cannot be read is logged and left empty, and the task goes on. A `memory_read`
+  event carries the three counts. Off by default, where the prompt is built exactly
+  as before, and refused at load without `personal: techne`.
 - **`memory.remember`: a person can tell the agent to remember something** (issue
   #316, first part). With `memory.personal: techne`, `memory.remember: true` and
   `memory.remember` in `tools.allow`, the model is offered one tool,

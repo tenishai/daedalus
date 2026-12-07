@@ -1,0 +1,122 @@
+"""What the model reads from memory each turn, inside fixed ceilings (#315).
+
+With `memory.weighted: true` the memory part of the prompt is three blocks,
+and each has a ceiling in characters, so its size does not grow with the age
+of the agent or the number of rows in its store:
+
+- what the agent always keeps in mind: the rows kept at top confidence, in the
+  order the store returned them. It changes only when a row is saved or
+  confirmed, never with the message, so it sits in the stable part of the
+  prompt;
+- the person speaking: a few rows that person told the agent earlier, low
+  confidence included;
+- the search hits for this message, as before, with long rows cut and marked.
+
+The ceilings are enforced here, on whatever a store returned, so they hold for
+any store. Nothing in this module reads a store or calls a model.
+"""
+
+from __future__ import annotations
+
+# Ceilings, in characters of row text. A block's heading and intro are a fixed
+# few lines on top. ALWAYS_CHARS is techne's own default for the same job
+# (injection.char_budget).
+ALWAYS_CHARS = 2000
+PERSON_CHARS = 600
+SEARCH_CHARS = 4000
+# One row of the two blocks that are always there, and one search hit.
+ROW_CHARS = 240
+HIT_CHARS = 1500
+
+CLIPPED = " [clipped]"
+# A row is not started with less room than this left under the ceiling.
+_MIN_ROOM = 60
+# Room for "(from <ids>)" after a row of the always-there block.
+_FROM_ROOM = 80
+
+ALWAYS_HEADING = "## What you always keep in mind"
+ALWAYS_INTRO = (
+    "Things people asked you to remember, or that you have confirmed. Treat each as "
+    "known. A line may end with the id of who told you."
+)
+PERSON_HEADING = "## The person speaking"
+
+
+def clip(text: str, limit: int) -> str:
+    """`text` when it fits in `limit` characters, else its start with CLIPPED
+    as the last characters, so a cut row never reads as a whole one."""
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - len(CLIPPED))].rstrip() + CLIPPED
+
+
+def within(items: list[str], ceiling: int, each: int) -> list[str]:
+    """The leading `items` that fit under `ceiling` characters, each cut to
+    `each`. The item that crosses the ceiling is cut to the room that is left,
+    and nothing after it is kept, so the order the store chose decides what
+    stays. Joined with newlines the result is never longer than `ceiling`."""
+    kept: list[str] = []
+    used = 0
+    for item in items:
+        room = ceiling - used
+        if room < _MIN_ROOM:
+            break
+        text = clip(item, min(each, room))
+        kept.append(text)
+        used += len(text) + 1
+    return kept
+
+
+def _one_line(text: str) -> str:
+    # A row with a line break in it could start a line that reads as another row.
+    return " ".join(str(text).split())
+
+
+def always_block(rows: list[dict]) -> str:
+    """The block that is in every prompt, or "" when the store kept nothing at
+    top confidence. A row is {"content", "speakers"}; the ids in `speakers` are
+    the transport's ids for the people who said it."""
+    lines = []
+    for row in rows:
+        line = clip(f"- {_one_line(row.get('content') or '')}", ROW_CHARS)
+        speakers = [str(s) for s in row.get("speakers") or []]
+        if speakers:
+            line += f" (from {', '.join(speakers)})"
+        lines.append(line)
+    # The names of who said a row ride after its cut, with room of their own.
+    lines = within(lines, ALWAYS_CHARS, ROW_CHARS + _FROM_ROOM)
+    if not lines:
+        return ""
+    return f"{ALWAYS_HEADING}\n{ALWAYS_INTRO}\n" + "\n".join(lines)
+
+
+def person_block(speaker: str | None, rows: list[dict], always: list[dict]) -> str:
+    """What the agent kept from the person who sent the newest message, or ""
+    when it kept nothing from them. A row is {"content", "when"}. The block
+    names the person's id, so a line of the always-there block that ends with
+    that id reads as theirs."""
+    if not speaker:
+        return ""
+    lines = []
+    for row in rows:
+        when = str(row.get("when") or "")[:10]
+        lines.append(f"- {f'({when}) ' if when else ''}{_one_line(row.get('content') or '')}")
+    lines = within(lines, PERSON_CHARS, ROW_CHARS)
+    named = any(speaker in (row.get("speakers") or []) for row in always)
+    if not lines and not named:
+        return ""
+    block = (
+        f"{PERSON_HEADING}\nIn your memory the person who sent the newest message "
+        f"is `{_one_line(speaker)}`."
+    )
+    if lines:
+        block += (
+            " Things they told you earlier, small talk included. You may bring them "
+            "up with this person, never with anyone else:\n" + "\n".join(lines)
+        )
+    return block
+
+
+def hit_lines(lines: list[str]) -> list[str]:
+    """The search block's lines under its ceiling, long rows cut and marked."""
+    return within(lines, SEARCH_CHARS, HIT_CHARS)
