@@ -240,6 +240,15 @@ and gateway issue-tracker tools; it needs those two blocks on.
   on with it, so low rows are shown only to the person who said them. Reach for it
   when: the agent should learn from the people it works with, not only from its
   owner.
+- **`memory.upkeep: true`** (with `memory.personal: techne`, off by default): memory
+  is looked after on a timer inside the agent, every `memory.upkeep_minutes` (60 by
+  default). A pass calls no model and deletes nothing that was kept: it closes
+  conversations that went quiet, turns rows that say the same words into one, keeps
+  a fact that is still being found from fading, and settles the plain retire
+  proposals nobody reviews. With `memory.filter` on it also hands the filter any
+  conversation it has not read, so lines recorded just before a restart are not
+  left behind. Each run is one line in the agent's log. Reach for it when: the
+  agent runs for weeks as a chat agent, with nobody ending its conversations.
 - **`memory.revision: operator`** (opt-in): a background pass where the agent's model
   judges techne's contradiction candidates. A correction the operator taught is promoted;
   one a colleague asserted is promoted only at two agrees (the asserter counts as one, and

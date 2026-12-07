@@ -129,6 +129,33 @@ async def test_the_model_is_told_when_a_secret_was_left_out(tmp_path):
     assert told.startswith("Remembered. The password, key or token in it was left out")
 
 
+async def test_the_model_is_told_when_the_store_refused_a_statement_it_took_out(tmp_path):
+    class Refusing(KeepingStore):
+        async def remember(self, fact, **who) -> dict:
+            return {"id": None, "outcome": "refused"}
+
+    llm = ScriptedLLM(remember_call(fact="The side gate code phrase is two blue herons."), "Ok.")
+    agent = make_agent(tmp_path, store=Refusing(), llm=llm)
+
+    await agent.handle_task(Task.from_text("remember the side gate code phrase again"))
+
+    told = llm.calls[1][-1]["content"]
+    assert told.startswith("Not kept: this was taken out of memory before")
+
+
+async def test_the_tool_does_not_invite_talk_about_what_was_not_saved(tmp_path):
+    llm = ScriptedLLM("done")
+    agent = make_agent(tmp_path, store=KeepingStore(), llm=llm)
+
+    await agent.handle_task(Task.from_text("hi"))
+
+    said = str(llm.tools_seen[0])
+    assert "Use it only for what they asked you to keep." in said
+    assert "do not tell a person that you did not save something" in said
+    # The wording that had replies say "I haven't saved this, since you didn't ask".
+    assert "Do not call it for anything they did not ask you to keep" not in said
+
+
 async def test_the_tool_is_not_offered_unless_the_bundle_asks(tmp_path):
     llm = ScriptedLLM("done")
     agent = make_agent(tmp_path, store=KeepingStore(), llm=llm, remember="")

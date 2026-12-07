@@ -632,6 +632,17 @@ class MemorySpec(_WarnExtra):
     # key as `model`. Absent (the default) = the agent's own model. The answer
     # is a short list, so a smaller model of the same family is usually enough.
     filter_model: str | None = None
+    # Run memory upkeep on a timer inside the runtime (#315): a conversation
+    # nobody has added to for hours gets its closing pass, rows that say the
+    # same words become one, rows that were found are re-confirmed so they do
+    # not fade, and with `filter` on, recorded lines the filter never read
+    # (a restart came first) are handed to it. No model is called by the pass
+    # itself and nothing that was kept is deleted. Off by default. Needs
+    # `personal: techne`.
+    upkeep: bool = False
+    # How often the upkeep pass runs, in minutes. The first pass runs two
+    # minutes after the runtime starts.
+    upkeep_minutes: int = Field(default=60, ge=5, le=1440)
     # Reserved (#111): only "none" is accepted. "outbox" used to validate and do
     # nothing, because the team sync outbox (docs/design.md section 7) was never
     # built; it is rejected below rather than silently ignored.
@@ -703,6 +714,16 @@ class MemorySpec(_WarnExtra):
                 "memory.filter is on but the agent does not record its turns, so "
                 "there is nothing for it to read; set `personal: techne` and "
                 "`record_turns: true`, or remove `filter`"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _upkeep_needs_a_store(self):
+        if self.upkeep and self.personal != "techne":
+            raise ValueError(
+                "memory.upkeep is on but memory.personal is "
+                f"{self.personal!r}, so there is no store to look after; set "
+                "`personal: techne` or remove `upkeep`"
             )
         return self
 

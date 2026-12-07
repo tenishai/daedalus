@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import re
+from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -69,6 +71,24 @@ _LOOKUP_SESSIONS = 40
 # session_id() with an owner: the digest that keeps one caller's conversations
 # apart from another's.
 _OWNED_SESSION = re.compile(r"daedalus:[0-9a-f]{16}:")
+# The upkeep pass (#315). What retire() leaves of a secret: the hash of the
+# statement, so the same words are refused when they come again. The newest
+# _RETIRED_HELD are held, in techne's own key-value table.
+RETIRED_STATE = "daedalus.retired"
+_RETIRED_HELD = 500
+# Where the pass keeps its own mark between runs: the last retire proposal it
+# looked at.
+UPKEEP_STATE = "daedalus.upkeep"
+# A person's line counts as left unread once it is this old: the filter's own
+# lane reads a turn within a minute or two.
+UNREAD_AFTER_SECONDS = 300.0
+# How many live facts one pass compares for repeats, newest first; how old a
+# row must be before it is merged, and a retire proposal before it is settled,
+# in days; and how many rows a search or a lookup found wait to be re-confirmed.
+_REPEAT_ROWS = 2000
+_SETTLED_DAYS = 1
+_USED_HELD = 500
+_WEIGHTS = ("low", "medium", "high")
 
 
 def _normal(text: str) -> str:
@@ -164,12 +184,21 @@ def _topic_score(topic: str):
     return score
 
 
+class Recorded(str):
+    """A recorded conversation as the store names it, for a caller that was
+    not in it. unread() hands these out; every method that takes a
+    conversation takes one in its place, with no owner."""
+
+
 def session_id(conversation: str, owner: str | None = None) -> str:
     """The techne session one conversation is recorded under. techne stores the
     id verbatim and asks the caller to namespace it. The verified sub rides in
     as a fixed-length digest for the reason the journal keys on it (#212): the
     contextId is the caller's choice, so without it another sub could reuse the
-    id and write into this caller's conversation."""
+    id and write into this caller's conversation. A Recorded is that session
+    already."""
+    if isinstance(conversation, Recorded):
+        return str(conversation)
     if not owner:
         return f"daedalus:{conversation}"
     return f"daedalus:{hashlib.sha256(owner.encode()).hexdigest()[:16]}:{conversation}"
@@ -206,6 +235,13 @@ class TechneMemoryStore:
     reading() = what a turn reads when the bundle says `memory.weighted: true`
     (#315): the rows kept at top confidence, the rows the person speaking told
     the agent, and the search hits without another person's low-confidence rows.
+
+    unread() = the recorded conversations with a person's lines the filter has
+    not read, and maintain() = one upkeep pass with no model call: the closing
+    pass for conversations gone quiet, rows that say the same words merged,
+    rows that were found re-confirmed, old retire proposals settled (#315).
+    The upkeep timer (memory/upkeep.py) calls both when the bundle says
+    `memory.upkeep: true`.
     """
 
     def __init__(
@@ -228,6 +264,13 @@ class TechneMemoryStore:
 
             db_path = (self.home or techne_home()) / "techne.db"
         self.db_path = Path(db_path)
+        # Rows a search or a lookup returned since the last upkeep pass, which
+        # re-confirms them so a fact in use does not fade (#315).
+        self._used: set[int] = set()
+
+    def _note_used(self, row_id) -> None:
+        if row_id is not None and len(self._used) < _USED_HELD:
+            self._used.add(int(row_id))
 
     def _config(self):
         from techne.config import Config
@@ -416,6 +459,7 @@ class TechneMemoryStore:
                 continue
             if not full.get("content"):
                 continue
+            self._note_used(row.get("id"))
             kept.append(
                 {
                     "content": full["content"],
@@ -585,7 +629,9 @@ class TechneMemoryStore:
         """Keep one statement a person asked the agent to remember. Returns
         {"id", "outcome"}: "saved" for a new row, "confirmed" when the same
         statement was already kept at top confidence, "raised" when it was kept
-        lower and is now at the top. Raises on failure; the tool reports it.
+        lower and is now at the top, "refused" (id None) for a statement that
+        was taken out of memory as a secret (retire()). Raises on failure; the
+        tool reports it.
 
         The store is searched first, so saying the same thing twice never makes
         a second row. No model is called. A secret in the statement is not
@@ -606,6 +652,8 @@ class TechneMemoryStore:
     ) -> dict:
         from techne.core import knowledge
 
+        if self._was_retired(fact):
+            return {"id": None, "outcome": "refused"}
         tag = speaker_tag(speaker)
         provenance = None
         if conversation:
@@ -706,7 +754,8 @@ class TechneMemoryStore:
         a new row, "raised" when the same statement was kept lower and is now
         higher, "confirmed" when nothing about its weight changed, "lowered"
         (only with `settle`), "refused" (id None) for a statement with a
-        credential in it (techne's redaction, and memory/secret.py).
+        credential in it (techne's redaction, and memory/secret.py) or one
+        that was taken out of memory as a secret (retire()).
 
         The store is checked first: `same_as` names the row the filter said
         this repeats, else the same words are looked for as in remember(). A
@@ -746,7 +795,7 @@ class TechneMemoryStore:
         fact = fact.strip()
         if weight not in _STEP_UP:
             raise ValueError(f"weight must be low, medium or high, not {weight!r}")
-        if _no_secrets(fact) != fact:
+        if _no_secrets(fact) != fact or self._was_retired(fact):
             return {"id": None, "outcome": "refused"}
         if own:
             said_by = [OWN_TAG, *(f"{FROM_TAG}{speaker_tag(p)[len(SPEAKER_TAG):]}" for p in people)]
@@ -824,6 +873,10 @@ class TechneMemoryStore:
         prompt returns the row. SQLite does not wipe a deleted row's bytes
         from its file, and a replica keeps older copies, so this is not a
         scrub: a secret that reached the store should still be changed.
+        What stays is a hash of the statement, so remember() and keep()
+        refuse the same words afterwards, whoever says them and in whichever
+        conversation. A rewording has another hash: telling that it is the
+        same secret is the reader's work, as it was the first time.
 
         The row was saved in the lines the filter is reading, and those
         lines say the secret too: the person's message, the tool call, often
@@ -907,12 +960,40 @@ class TechneMemoryStore:
                 look += same
         finally:
             conn.close()
-        # The lines first, the row last: when this raises part way the row is
-        # still there, so the lane's next try comes back here and finishes.
+        # The hash first, then the lines, the row last: when this raises part
+        # way the row is still there, so the lane's next try comes back here
+        # and finishes.
+        self._note_retired(want)
         lines = self._blank_lines(conversation, owner, through) if through else 0
         for old in [*behind, row_id]:
             knowledge.delete(self.db_path, old)
         return {"id": row_id, "outcome": "retired", "lines": lines}
+
+    def _note_retired(self, normal: str) -> None:
+        from techne.core.database import connect
+        from techne.core.extension_state import get_state, set_state
+
+        mark = hashlib.sha256(normal.encode()).hexdigest()
+        conn = connect(self.db_path)
+        try:
+            held = list((get_state(conn, RETIRED_STATE) or {}).get("hashes") or [])
+            if mark not in held:
+                set_state(conn, RETIRED_STATE, {"hashes": [*held, mark][-_RETIRED_HELD:]})
+        finally:
+            conn.close()
+
+    def _was_retired(self, fact: str) -> bool:
+        """True when retire() took this statement out as a secret. One small
+        read of techne's key-value table before a write."""
+        from techne.core.database import connect
+        from techne.core.extension_state import get_state
+
+        conn = connect(self.db_path)
+        try:
+            held = (get_state(conn, RETIRED_STATE) or {}).get("hashes") or []
+        finally:
+            conn.close()
+        return hashlib.sha256(_normal(fact).encode()).hexdigest() in held
 
     async def known_to(
         self,
@@ -1023,6 +1104,268 @@ class TechneMemoryStore:
         cfg = self._capture_config()
         session = init_session_for_external_id(cfg, session_id(conversation, owner))
         record_observation(cfg, session, f"through {through}, kept {kept}", tool_name=FILTER_ROW)
+
+    async def unread(
+        self,
+        *,
+        limit: int = 5,
+        quiet_seconds: float = UNREAD_AFTER_SECONDS,
+        skip: Iterable[tuple[str, str | None]] = (),
+    ) -> list[dict]:
+        """The recorded conversations in which a person said something the
+        filter has not read, as {"conversation", "through", "lines"}: a
+        Recorded to hand to the filter, the newest such line, and how many
+        there are. Oldest first, at most `limit`. This is how lines survive a
+        restart: the filter's lane holds what waits in memory, and the mark it
+        writes is in the store, so what was recorded and never marked is found
+        here by the upkeep pass.
+
+        A conversation whose newest unread line is younger than
+        `quiet_seconds` is left to the lane, and so is each (conversation,
+        owner) in `skip`. A colleague's ask has no person behind it and is
+        never unread. Raises on failure."""
+        return await asyncio.to_thread(self._unread, limit, quiet_seconds, list(skip))
+
+    def _unread(self, limit: int, quiet_seconds: float, skip: list) -> list[dict]:
+        from techne.core.database import connect
+
+        if not self.db_path.exists():
+            return []
+        left = {session_id(conversation, owner) for conversation, owner in skip}
+        conn = connect(self.db_path)
+        try:
+            # The mark is "through <row id>, kept <n>": the number starts at
+            # the ninth character, and CAST reads it up to the comma.
+            rows = conn.execute(
+                "SELECT o.session_id, MAX(o.id), COUNT(*) FROM observations o "
+                "LEFT JOIN (SELECT session_id, "
+                "MAX(CAST(substr(content, 9) AS INTEGER)) AS read "
+                "FROM observations WHERE tool_name = ? GROUP BY session_id) f "
+                "ON f.session_id = o.session_id "
+                "WHERE o.session_id LIKE 'daedalus:%' AND o.tool_name = ? "
+                "AND o.content NOT LIKE ? AND o.id > COALESCE(f.read, 0) "
+                "GROUP BY o.session_id "
+                "HAVING datetime(MAX(o.timestamp)) <= datetime('now', ?) "
+                "ORDER BY MIN(o.id) LIMIT ?",
+                (
+                    FILTER_ROW,
+                    PERSON_ROW,
+                    f"{SPEAKER_PREFIX}agent:%",
+                    f"-{int(quiet_seconds)} seconds",
+                    limit + len(left),
+                ),
+            ).fetchall()
+        finally:
+            conn.close()
+        found = [
+            {"conversation": Recorded(row[0]), "through": int(row[1]), "lines": int(row[2])}
+            for row in rows
+            if row[0] not in left
+        ]
+        return found[:limit]
+
+    async def maintain(self, *, limit: int = 20, idle_hours: int = 6) -> dict:
+        """One upkeep pass over this agent's memory (#315). Returns how much
+        each part did, {"closed", "merged", "reaffirmed", "settled"}, and
+        "failed": the parts that raised (each is logged and the others still
+        run). No model is called, each part does at most `limit` things, and
+        nothing that was kept is deleted.
+
+        closed: a conversation nobody has added to for `idle_hours` gets
+        techne's final pass (its threads brought up to date and aged, the
+        session stamped as ended). A chat has no clear end, so nothing else
+        ever closes one. It is read from the lines as they are now: a line
+        that was blanked stays blanked in what the pass writes. A conversation
+        that is spoken in again is recorded as before and closed again later.
+
+        merged: live rows that say the same words (as remember() compares
+        them) and are over a day old become one row, at the heaviest weight
+        among them and naming everyone the rows named; the others stay
+        readable behind it. A rewording is not merged: that takes a reader.
+
+        reaffirmed: rows a search or a lookup returned since the last pass
+        have their confirmation date moved to now, so a fact in use does not
+        sink in the ranking the way an unused one does.
+
+        settled: a retire proposal techne's conflict check left pending for
+        over a day, with nobody to review it, is applied when a person's
+        newer statement, kept at the same weight or higher, is the one that
+        stays; the older row is kept behind it. Any other proposal is left
+        pending and not looked at again."""
+        return await asyncio.to_thread(self._maintain, limit, idle_hours)
+
+    def _maintain(self, limit: int, idle_hours: int) -> dict:
+        done: dict = {"closed": 0, "merged": 0, "reaffirmed": 0, "settled": 0, "failed": []}
+        if not self.db_path.exists():
+            return done
+        parts = (
+            ("closed", lambda: self._close_quiet(limit, idle_hours)),
+            ("merged", lambda: self._merge_repeats(limit)),
+            ("reaffirmed", lambda: self._reaffirm_used(limit)),
+            ("settled", lambda: self._settle_proposals(limit)),
+        )
+        for name, part in parts:
+            try:
+                done[name] = part()
+            except Exception:
+                log.warning("memory upkeep: the %s part failed", name, exc_info=True)
+                done["failed"].append(name)
+        return done
+
+    def _close_quiet(self, limit: int, idle_hours: int) -> int:
+        from techne.core.database import connect
+        from techne.lifecycle import MODE_FINAL, run_session_end
+
+        conn = connect(self.db_path)
+        try:
+            quiet = conn.execute(
+                "SELECT s.id FROM sessions s JOIN (SELECT session_id, "
+                "MAX(timestamp) AS newest FROM observations "
+                "WHERE COALESCE(tool_name, '') != ? GROUP BY session_id) o "
+                "ON o.session_id = s.id WHERE s.id LIKE 'daedalus:%' "
+                "AND datetime(o.newest) <= datetime('now', ?) "
+                "AND (s.ended_at IS NULL OR datetime(s.ended_at) < datetime(o.newest)) "
+                "ORDER BY o.newest LIMIT ?",
+                # The filter's own mark is not something anyone said.
+                (FILTER_ROW, f"-{int(idle_hours)} hours", limit),
+            ).fetchall()
+        finally:
+            conn.close()
+        cfg = self._capture_config()
+        for (session,) in quiet:
+            # The conversation ended when its last line was said, not now.
+            run_session_end(cfg, session, mode=MODE_FINAL, derive_if_idle_hours=idle_hours)
+        return len(quiet)
+
+    def _merge_repeats(self, limit: int) -> int:
+        from techne.core import knowledge
+        from techne.core.database import connect
+
+        conn = connect(self.db_path)
+        try:
+            # Only rows the remember tool and the filter wrote. Over a day old,
+            # so a row the tool just saved is the filter's to settle first.
+            rows = conn.execute(
+                "SELECT id, content, tags, confidence, source, origin_source, "
+                "origin_session FROM knowledge WHERE type = 'fact' "
+                "AND superseded_by IS NULL AND COALESCE(status, '') != 'archived' "
+                "AND source IN (?, ?, ?) AND datetime(created_at) <= datetime('now', ?) "
+                "ORDER BY id DESC LIMIT ?",
+                (REMEMBER_SOURCE, KEPT_SOURCE, OWN_SOURCE, f"-{_SETTLED_DAYS} days", _REPEAT_ROWS),
+            ).fetchall()
+        finally:
+            conn.close()
+        same: dict[str, list] = {}
+        for row in reversed(rows):
+            same.setdefault(_normal(str(row[1])), []).append(row)
+        merged = 0
+        for group in same.values():
+            if len(group) < 2:
+                continue
+            if merged >= limit:
+                break
+            first = group[0]
+            tags: list[str] = []
+            for row in group:
+                tags += [tag for tag in _tags(row[2]) if tag not in tags]
+            weights = [_WEIGHTS.index(row[3]) for row in group if row[3] in _WEIGHTS]
+            sources = [row[4] for row in group]
+            origin = next((row for row in reversed(group) if row[6]), None)
+            provenance = None
+            if origin is not None:
+                # Not as the remember tool's: that origin marks a row the
+                # filter has still to settle.
+                said = KEPT_SOURCE if origin[5] in (None, REMEMBER_SOURCE) else origin[5]
+                provenance = {"origin_source": said, "origin_session": origin[6]}
+            knowledge.store(
+                self.db_path,
+                first[1],
+                type="fact",
+                tags=",".join(tags),
+                confidence=_WEIGHTS[max(weights)] if weights else "medium",
+                source=REMEMBER_SOURCE if REMEMBER_SOURCE in sources else first[4],
+                provenance=provenance,
+                supersedes=[int(row[0]) for row in group],
+            )
+            merged += 1
+        return merged
+
+    def _reaffirm_used(self, limit: int) -> int:
+        from techne.core import knowledge
+
+        done = 0
+        while self._used and done < limit:
+            row = knowledge.get(self.db_path, self._used.pop())
+            if not row or row.get("type") != "fact" or row.get("superseded_by") is not None:
+                continue
+            knowledge.reaffirm(self.db_path, row["id"])
+            done += 1
+        return done
+
+    def _settle_proposals(self, limit: int) -> int:
+        from techne.core import knowledge
+        from techne.core.database import connect
+        from techne.core.extension_state import get_state, set_state
+        from techne.core.reflect import promote_candidate
+
+        conn = connect(self.db_path)
+        try:
+            state = get_state(conn, UPKEEP_STATE) or {}
+            waiting = conn.execute(
+                "SELECT id, target_ids FROM knowledge_candidates WHERE origin = 'conflict' "
+                "AND status = 'pending' AND action = 'retire' AND id > ? "
+                "AND datetime(created_at) <= datetime('now', ?) ORDER BY id LIMIT ?",
+                (int(state.get("proposals") or 0), f"-{_SETTLED_DAYS} days", limit),
+            ).fetchall()
+        finally:
+            conn.close()
+        settled = 0
+        for candidate, targets in waiting:
+            try:
+                old_id, survivor_id = (int(target) for target in json.loads(targets or "[]"))
+            except (TypeError, ValueError):
+                continue
+            old = knowledge.get(self.db_path, old_id)
+            survivor = knowledge.get(self.db_path, survivor_id)
+            if not self._newer_statement_stays(old, survivor):
+                continue
+            promote_candidate(
+                self.db_path,
+                int(candidate),
+                decided_by="daedalus-upkeep",
+                decision_reason="a person's newer statement, kept at the same weight or higher",
+            )
+            settled += 1
+        if waiting:
+            conn = connect(self.db_path)
+            try:
+                state = get_state(conn, UPKEEP_STATE) or {}
+                set_state(conn, UPKEEP_STATE, {**state, "proposals": int(waiting[-1][0])})
+            finally:
+                conn.close()
+        return settled
+
+    @staticmethod
+    def _newer_statement_stays(old: dict | None, survivor: dict | None) -> bool:
+        """The one kind of retire proposal the pass applies by itself: both
+        rows are live facts the remember tool or the filter wrote, the one
+        that stays is what a person said, it is the newer of the two, and it
+        weighs at least as much. A taught row or a colleague's is never
+        retired here."""
+        for row in (old, survivor):
+            if not row or row.get("type") != "fact" or row.get("superseded_by") is not None:
+                return False
+        if survivor.get("source") not in (REMEMBER_SOURCE, KEPT_SOURCE):
+            return False
+        if old.get("source") not in (REMEMBER_SOURCE, KEPT_SOURCE, OWN_SOURCE):
+            return False
+        weights = [row.get("confidence") for row in (old, survivor)]
+        if any(weight not in _WEIGHTS for weight in weights):
+            return False
+        if _WEIGHTS.index(weights[1]) < _WEIGHTS.index(weights[0]):
+            return False
+        newer = (str(survivor.get("created_at") or ""), int(survivor["id"]))
+        return newer > (str(old.get("created_at") or ""), int(old["id"]))
 
     async def recall_hits(self, query: str, k: int = 5) -> list[dict]:
         """Up to k of this agent's memories, then up to k hits from other stores, as
@@ -1172,6 +1515,7 @@ class TechneMemoryStore:
                     full = None
                 if full and full.get("content"):
                     content = full["content"]
+                self._note_used(row["id"])
             hits.append({"content": content, "source": "local"})
         return hits
 

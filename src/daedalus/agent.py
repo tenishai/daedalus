@@ -381,6 +381,9 @@ class Agent:
         self.llm = llm
         self.memory = memory if memory is not None else self._memory_from_spec()
         self._filter_lane = self._filter_lane_from_spec(given=llm_given)
+        # Turns running now: the upkeep timer does not start a pass during one.
+        self._turns_running = 0
+        self._upkeep = self._upkeep_from_spec()
         self.tools = tools if tools is not None else self._tools_from_spec()
         # At load whenever it is set, not only when a root uses {workspace}: the Claude
         # Code engine runs in the workspace too (Prudence on PR 248).
@@ -903,6 +906,13 @@ class Agent:
         return self.bundle.spec.name
 
     async def handle_task(self, task: Task) -> Task:
+        self._turns_running += 1
+        try:
+            return await self._handle_task(task)
+        finally:
+            self._turns_running -= 1
+
+    async def _handle_task(self, task: Task) -> Task:
         # Deferred: matches this file's existing convention of importing
         # daedalus.tools.* at point of use rather than at module level (see
         # the tools_from_spec provider branches above), not a real cycle --
@@ -1131,6 +1141,24 @@ class Agent:
                 thinking=ThinkingSpec(mode="off"),
             )
         return Lane(self.memory, llm, agent=self.bundle.spec.name, emit=self._emit)
+
+    def _upkeep_from_spec(self):
+        """The timer that runs memory upkeep (#315), or None: the bundle did
+        not ask (`memory.upkeep`) or the store has no `maintain`. serve()
+        starts it; a one-shot run never does. With the filter's lane it also
+        hands over recorded conversations the filter has not read."""
+        memory = self.bundle.spec.memory
+        if not memory.upkeep or getattr(self.memory, "maintain", None) is None:
+            return None
+        from daedalus.memory.upkeep import Upkeep
+
+        return Upkeep(
+            self.memory,
+            self._filter_lane,
+            every_seconds=memory.upkeep_minutes * 60,
+            emit=self._emit,
+            busy=lambda: self._turns_running > 0,
+        )
 
     def _journal_conversation(self, task: Task) -> str | None:
         """Append the completed conversation to the journal the learnings
@@ -2057,11 +2085,12 @@ class Agent:
                 await closer()
             except Exception:  # teardown must never mask the real work
                 pass
-        if self._filter_lane is not None:
-            try:
-                await self._filter_lane.aclose()
-            except Exception:
-                pass
+        for background in (self._upkeep, self._filter_lane):
+            if background is not None:
+                try:
+                    await background.aclose()
+                except Exception:
+                    pass
 
     def _colleagues_for_revision(self):
         """The colleagues client the revision pass's colleague branch
@@ -2143,6 +2172,8 @@ class Agent:
         if not transports:
             raise RuntimeError("no usable transports declared in agent.yaml")
         revision_task = self._start_revision_pass()
+        if self._upkeep is not None:
+            self._upkeep.start()
         try:
             await asyncio.gather(*(transport.serve(self) for transport in transports))
         finally:
