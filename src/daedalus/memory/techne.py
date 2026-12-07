@@ -32,6 +32,19 @@ SPEAKER_PREFIX = "speaker: "
 # row to a shared store, so the speaker is a tag and that column is left alone.
 REMEMBER_SOURCE = "person"
 SPEAKER_TAG = "speaker:"
+# What the filter kept from a conversation (#316, second part): a `fact` row at
+# the weight the filter gave it. A person's statement has `source` conversation
+# and the speaker's tag; the agent's own conclusion has `source` agent, the tag
+# `own`, and a `from:` tag for each person it rests on, so it is never read as
+# something a person told the agent.
+KEPT_SOURCE = "conversation"
+OWN_SOURCE = "agent"
+OWN_TAG = "own"
+FROM_TAG = "from:"
+# The row that says how far the filter has read a conversation, so a restart
+# does not ask about the same lines twice. Its content is "through <row id>".
+FILTER_ROW = "daedalus.filter"
+_STEP_UP = {"low": "medium", "medium": "high", "high": "high"}
 # How many search hits are compared with a statement before it is written.
 _SAME_FACT_ROWS = 10
 # reading() (#315): how many of one person's rows are ranked, and how many search
@@ -642,6 +655,178 @@ class TechneMemoryStore:
         except Exception:
             log.warning("looking for the same statement failed; saving it", exc_info=True)
         return None
+
+    async def keep(
+        self,
+        fact: str,
+        *,
+        weight: str,
+        speaker: str | None = None,
+        own: bool = False,
+        people: list[str] | None = None,
+        conversation: str | None = None,
+        owner: str | None = None,
+        same_as: int | None = None,
+    ) -> dict:
+        """Keep one thing the filter took from a conversation (#316), at
+        `weight` (low, medium or high). Returns {"id", "outcome"}: "saved" for
+        a new row, "raised" when the same statement was kept lower and is now
+        one step higher, "confirmed" when it was already at the top, "refused"
+        (id None) for a statement techne would redact as a credential.
+
+        The store is checked first: `same_as` names the row the filter said
+        this repeats, else the same words are looked for as in remember(). A
+        statement said again never makes a second row. `own` marks the
+        agent's own conclusion; `people` are the ids it rests on. Raises on
+        failure; the filter logs it. No model is called."""
+        return await asyncio.to_thread(
+            self._keep, fact, weight, speaker, own, people or [], conversation, owner, same_as
+        )
+
+    def _keep(
+        self,
+        fact: str,
+        weight: str,
+        speaker: str | None,
+        own: bool,
+        people: list[str],
+        conversation: str | None,
+        owner: str | None,
+        same_as: int | None,
+    ) -> dict:
+        from techne.core import knowledge
+        from techne.core.redaction import redact_credentials
+
+        fact = fact.strip()
+        if weight not in _STEP_UP:
+            raise ValueError(f"weight must be low, medium or high, not {weight!r}")
+        if redact_credentials(fact) != fact:
+            return {"id": None, "outcome": "refused"}
+        if own:
+            said_by = [OWN_TAG, *(f"{FROM_TAG}{speaker_tag(p)[len(SPEAKER_TAG):]}" for p in people)]
+        else:
+            said_by = [speaker_tag(speaker)] if speaker else []
+        source = OWN_SOURCE if own else KEPT_SOURCE
+        provenance = None
+        if conversation:
+            provenance = {
+                "origin_source": source,
+                "origin_session": session_id(conversation, owner),
+            }
+        kept = None
+        if same_as is not None:
+            row = knowledge.get(self.db_path, same_as)
+            if row and row.get("type") == "fact" and row.get("superseded_by") is None:
+                kept = row
+        if kept is None:
+            kept = self._same_fact(fact)
+        if kept is None:
+            new = knowledge.store(
+                self.db_path,
+                fact,
+                type="fact",
+                tags=",".join(said_by),
+                confidence=weight,
+                source=source,
+                provenance=provenance,
+            )
+            return {"id": new, "outcome": "saved"}
+        tags = _tags(kept.get("tags"))
+        added = [tag for tag in said_by if tag not in tags]
+        top = kept.get("confidence") == "high"
+        if top and not added:
+            knowledge.reaffirm(self.db_path, kept["id"])
+            return {"id": kept["id"], "outcome": "confirmed"}
+        # As in remember(): techne cannot raise a row or add a tag in place, so
+        # the row becomes a new revision and the old one stays behind it. The
+        # row keeps the source it was first kept under.
+        new = knowledge.store(
+            self.db_path,
+            kept["content"],
+            type="fact",
+            tags=",".join(tags + added),
+            confidence=_STEP_UP.get(kept.get("confidence"), "medium"),
+            source=kept.get("source") or source,
+            provenance=provenance,
+            supersedes=[kept["id"]],
+        )
+        return {"id": new, "outcome": "confirmed" if top else "raised"}
+
+    async def known_to(self, speakers: list[str]) -> list[dict]:
+        """What memory already holds from `speakers`, as {"id", "content"}: each
+        person's heaviest rows, then the rows read in every prompt. The filter
+        shows them with its question, so a thing said again is recognised.
+        Never raises: a failed read is logged and comes back empty."""
+        try:
+            return await asyncio.to_thread(self._known_to, speakers)
+        except Exception:
+            log.warning("reading what memory holds for the filter failed", exc_info=True)
+            return []
+
+    def _known_to(self, speakers: list[str]) -> list[dict]:
+        if not self.db_path.exists():
+            return []
+        seen: set[int] = set()
+        rows: list[dict] = []
+        for speaker in speakers:
+            for row in self._told_by(speaker, seen):
+                seen.add(row["id"])
+                rows.append({"id": row["id"], "content": row["content"]})
+        for row in self._always(2000):
+            if row["id"] not in seen:
+                seen.add(row["id"])
+                rows.append({"id": row["id"], "content": row["content"]})
+        return rows
+
+    async def unfiltered(self, conversation: str, *, owner: str | None = None) -> dict:
+        """The lines of a recorded conversation the filter has not read yet, as
+        {"lines": [{"role", "who", "when", "text"}], "through": row id}:
+        what people said and what was answered, oldest first, after the last
+        FILTER_ROW. Tool calls are never lines. `through` is the newest row
+        read, to hand to filtered(); None when there is nothing new. Raises on
+        failure."""
+        return await asyncio.to_thread(self._unfiltered, conversation, owner)
+
+    def _unfiltered(self, conversation: str, owner: str | None) -> dict:
+        from techne.core.state import get_observations
+
+        if not self.db_path.exists():
+            return {"lines": [], "through": None}
+        rows = _in_order(get_observations(self.db_path, session_id(conversation, owner)))
+        read = 0
+        for row in rows:
+            if row.get("tool_name") == FILTER_ROW:
+                found = re.search(r"through (\d+)", str(row.get("content") or ""))
+                read = max(read, int(found.group(1))) if found else read
+        lines: list[dict] = []
+        through = None
+        for row in rows:
+            if int(row.get("id") or 0) <= read:
+                continue
+            said = _said(row)
+            if said is None:
+                continue
+            role, who, text = said
+            lines.append(
+                {"role": role, "who": who, "when": str(row.get("timestamp") or ""), "text": text}
+            )
+            through = int(row["id"])
+        return {"lines": lines, "through": through}
+
+    async def filtered(
+        self, conversation: str, through: int, *, owner: str | None = None, kept: int = 0
+    ) -> None:
+        """Mark a conversation as read by the filter up to row `through`, with
+        how many things were kept from those lines. Raises on failure."""
+        await asyncio.to_thread(self._filtered, conversation, through, owner, kept)
+
+    def _filtered(self, conversation: str, through: int, owner: str | None, kept: int) -> None:
+        from techne.core.state import record_observation
+        from techne.lifecycle import init_session_for_external_id
+
+        cfg = self._capture_config()
+        session = init_session_for_external_id(cfg, session_id(conversation, owner))
+        record_observation(cfg, session, f"through {through}, kept {kept}", tool_name=FILTER_ROW)
 
     async def recall_hits(self, query: str, k: int = 5) -> list[dict]:
         """Up to k of this agent's memories, then up to k hits from other stores, as
