@@ -6,6 +6,32 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+## [0.13.0] — 2026-12-08
+
+### Upgrading
+
+- **What an agent reads from its memory is worded differently.** Each line now ends with who
+  said it or with `(your own note)`, and the text that introduces the kept lines and the
+  recalled lines says they are what people said, with the persona and the owners' rules
+  first. Nothing needs changing in a bundle. A test that pins the prompt text will need
+  the new wording.
+
+### Added
+
+- **`memory.trusted`: a bundle names whose words the agent keeps in mind in every
+  conversation** (tenishai/daedalus#328). A list of people, by email or by a transport's id
+  for them. Absent by default, and then nothing changes. With a list, only those people's
+  "remember that ..." is kept at the top weight, and only one of them saying a thing again
+  raises it. What everyone else says is still kept and still carries who said it, so the
+  agent can pick a conversation back up with them. An older runtime ignores the key with a
+  warning, so a bundle can carry it before its runtime reads it.
+
+### Changed
+
+- **Every remembered line says where it came from** (tenishai/daedalus#328): the person who
+  said it, or that it is the agent's own conclusion. A line the agent was taught or has
+  confirmed carries neither mark and reads as known.
+
 ## [0.12.0] — 2026-12-07
 
 ### Upgrading
