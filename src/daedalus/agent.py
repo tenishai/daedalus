@@ -35,6 +35,7 @@ from daedalus.guardrails import (
 from daedalus.llm import SPEND_LIMIT_REPLY, SpendLimitReached
 from daedalus.memory import reading
 from daedalus.memory.learnings import LEARNINGS_MARKER
+from daedalus.memory.people import AGENT, clean_name, is_agent
 from daedalus.memory.teach import (
     DEFAULT_OPERATOR_SUBS,
     DELETE_KEY,
@@ -51,6 +52,7 @@ from daedalus.memory.teach import (
 )
 from daedalus.memory.tooling import apply_tool
 from daedalus.memory.turns import (
+    PERSON,
     TOOL,
     TurnTools,
     current_turn_tools,
@@ -245,18 +247,37 @@ def _inbound_asker(task: Task, key: str) -> str | None:
 
 
 # Where the room says who typed a message it relays (kobo's chat and threads):
-# metadata["room_sender"] = {"email": ...}, the person's verified sign-in.
+# metadata["room_sender"] = {"email": ...[, "name": ...]}, the person's
+# verified sign-in and, when the sign-in gave one, their name.
 ROOM_SENDER_KEY = "room_sender"
 _ROOM_EMAIL = re.compile(r"[^\s<>()@]+@[^\s<>()@]+\.[^\s<>()@]+")
 _ROOM_EMAIL_MAX = 254
 
 
 def _newest_sender(task: Task) -> str | None:
-    """The transport's id for whoever sent the newest user message, or None."""
+    """The transport's id for whoever sent the newest user message, or None.
+    A program's turn gives the program's own id (Message.sender_agent), so its
+    words are never taken for a person's."""
     for message in reversed(task.history):
         if message.role == "user":
-            return message.sender
+            return message.sender_agent or message.sender
     return None
+
+
+def _turn_speaker(task: Task, room_sender: str | None) -> str | None:
+    """Who memory takes the newest message to be from: the transport's id for
+    the sender, else the room's believed sign-in, else, while the agent
+    answers a colleague, that agent (`agent:<the name its caller gave>`). The
+    last is what the caller said, not a verified identity, and it is enough:
+    a program's words weigh the same whichever program said them."""
+    from daedalus.tools.colleagues import answering_colleague, current_consult_asker
+
+    speaker = _newest_sender(task) or room_sender
+    if speaker is None and answering_colleague():
+        # One word, like any id: it is a tag on what the agent asked to keep.
+        asker = "-".join((current_consult_asker.get() or "").replace(",", " ").split())
+        speaker = f"{AGENT}{asker or 'unnamed'}"
+    return speaker
 
 
 def _newest_email(task: Task) -> str | None:
@@ -272,7 +293,9 @@ def _label_room_sender(task: Task, operator_subs: tuple[str, ...]) -> str | None
     (Message.sender_label), so a rule that names people holds there as it does
     in Slack and the model knows whose question it is answering. Returns the
     believed email, or None: it is the room's stable id for the person, which a
-    recorded turn keeps as its speaker (#192).
+    recorded turn keeps as its speaker (#192). A name the room sent with it
+    goes in front, cleaned and cut: it is the person's to set, so it is shown
+    beside the email and never in place of it.
 
     The key is taken off the task whoever sent it, and believed only on a task
     whose verified sub is on the operator allowlist (teach_authorized): the
@@ -294,7 +317,8 @@ def _label_room_sender(task: Task, operator_subs: tuple[str, ...]) -> str | None
     if newest.role != "user":
         return None
     if not newest.sender_label:
-        newest.sender_label = f"<{email}>, in the room's chat"
+        name = clean_name(raw.get("name")) if isinstance(raw.get("name"), str) else ""
+        newest.sender_label = f"{name} <{email}>, in the room's chat".lstrip()
     return email
 
 
@@ -619,7 +643,8 @@ class Agent:
         def rows(key: str) -> list[dict]:
             return [r for r in got.get(key) or [] if isinstance(r, dict) and r.get("content")]
 
-        kept = {"always": rows("always"), "person": rows("person"), "speaker": speaker}
+        who = got.get("who") if isinstance(got.get("who"), dict) else None
+        kept = {"always": rows("always"), "person": rows("person"), "speaker": speaker, "who": who}
         hits = rows("hits")
         self._emit(
             "memory_read", always=len(kept["always"]), person=len(kept["person"]), hits=len(hits)
@@ -979,15 +1004,17 @@ class Agent:
         room_sender = _label_room_sender(task, self.operator_subs)
         # Who memory.remember keeps a statement for (#316), and whose kept rows
         # this turn reads (#315): the transport's id for the person who sent the
-        # newest message, else the room's believed sign-in. Never a name the
-        # model read out of the text.
-        speaker = _newest_sender(task) or room_sender
+        # newest message, else the room's believed sign-in, else the agent
+        # that is asking. Never a name the model read out of the text. A
+        # program is never on the list, with or without one in the bundle.
+        speaker = _turn_speaker(task, room_sender)
         current_asking.set(
             Asking(
                 conversation=task.context_id or task.id,
                 owner=task.metadata.get(VERIFIED_SUB_KEY),
                 speaker=speaker,
-                top=on_list(self._trusted, speaker, _newest_email(task)),
+                top=not is_agent(speaker)
+                and on_list(self._trusted, speaker, _newest_email(task)),
             )
         )
         # A BACKGROUND TASK SPAWNED BELOW THIS LINE INHERITS THE DEPTH, because
@@ -1092,10 +1119,7 @@ class Agent:
             if turn_tools is not None:
                 # A colleague's ask has no person behind it; the asking agent's
                 # name is what the caller said, not a verified identity.
-                asker = current_consult_asker.get()
-                await self._record_turn(
-                    result, turn_tools, room_sender or (f"agent:{asker}" if asker else None)
-                )
+                await self._record_turn(result, turn_tools, _turn_speaker(task, room_sender))
         return result
 
     def _records_turns(self) -> bool:
@@ -1125,17 +1149,23 @@ class Agent:
         # The reply is sent and the turn is in the store: tell the filter's
         # lane the conversation grew (#316), and whether the remember tool
         # saved in this turn: that row is weighed, or taken out, without
-        # waiting. A colleague's ask has no person behind it, so it is not read.
-        if self._filter_lane is not None and not (speaker or "").startswith("agent:"):
-            from daedalus.tools.memory import REMEMBER_TOOL
+        # waiting. A turn only programs spoke in (a colleague's ask, another
+        # app's) has no person behind it and is not read, unless the remember
+        # tool saved in it: that row is weighed like any other.
+        if self._filter_lane is None:
+            return
+        from daedalus.tools.memory import REMEMBER_TOOL
 
-            said = sum(row["kind"] != TOOL for row in rows)
-            self._filter_lane.note(
-                task.context_id or task.id,
-                owner=task.metadata.get(VERIFIED_SUB_KEY),
-                lines=said,
-                saved=any(row.get("tool") == REMEMBER_TOOL for row in rows),
-            )
+        spoke = [row.get("speaker") for row in rows if row["kind"] == PERSON]
+        saved = any(row.get("tool") == REMEMBER_TOOL for row in rows)
+        if spoke and all(is_agent(who) for who in spoke) and not saved:
+            return
+        self._filter_lane.note(
+            task.context_id or task.id,
+            owner=task.metadata.get(VERIFIED_SUB_KEY),
+            lines=sum(row["kind"] != TOOL for row in rows),
+            saved=saved,
+        )
 
     def _filter_lane_from_spec(self, *, given: bool):
         """The lane that reads recorded conversations for what to keep (#316),
@@ -1545,13 +1575,16 @@ class Agent:
         current_delegation_depth.set(_inbound_depth(task, DEPTH_KEY))
         current_consult_asker.set(_inbound_asker(task, ASKED_BY_KEY))
         # The room's sign-in label is not checkpointed, so a resumed task names
-        # a speaker only where the transport put one on the message (#316).
+        # a speaker only where the transport put one on the message (#316),
+        # or the agent that is asking.
+        speaker = _turn_speaker(task, None)
         current_asking.set(
             Asking(
                 conversation=task.context_id or task.id,
                 owner=task.metadata.get(VERIFIED_SUB_KEY),
-                speaker=_newest_sender(task),
-                top=on_list(self._trusted, _newest_sender(task), _newest_email(task)),
+                speaker=speaker,
+                top=not is_agent(speaker)
+                and on_list(self._trusted, speaker, _newest_email(task)),
             )
         )
         ask_ledger.set(AskLedger())
@@ -1744,15 +1777,19 @@ class Agent:
         already has, with no credential (kobo#310)? A provider opts IN with a
         `knowledge_only = True` attribute; the default is credentialed, so a
         new provider is withheld from a colleague's task until it says
-        otherwise. Behind MultiToolProvider the owner of the name is asked;
-        the ask tool never counts, whatever its provider says (#149)."""
+        otherwise. A provider with tools of both kinds names the ones that
+        do in `knowledge_only_names`. Behind MultiToolProvider the owner of
+        the name is asked; the ask tool never counts, whatever its provider
+        says (#149)."""
         if name == _ASK_TOOL:
             return False
         provider = self.tools
         owner_of = getattr(provider, "provider_of", None)
         if owner_of is not None:
             provider = owner_of(name)
-        return getattr(provider, "knowledge_only", False) is True
+        if getattr(provider, "knowledge_only", False) is True:
+            return True
+        return name in (getattr(provider, "knowledge_only_names", None) or ())
 
     async def _allowed_tools(self) -> list[dict]:
         """Tier-1 ceiling, enforced at listing: the model never sees a tool it
@@ -1898,7 +1935,9 @@ class Agent:
         if index:
             system += index
         person = (
-            reading.person_block(kept["speaker"], kept["person"], kept["always"]) if kept else ""
+            reading.person_block(kept["speaker"], kept["person"], kept["always"], kept["who"])
+            if kept
+            else ""
         )
         if person:
             system += f"\n\n{person}"

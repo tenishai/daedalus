@@ -129,6 +129,34 @@ async def test_the_room_s_sender_is_the_speaker_only_when_the_room_is_believed(t
     assert await speaker("agent:other") is None
 
 
+async def test_a_name_the_room_sends_is_recorded_beside_the_sign_in(tmp_path):
+    store = TurnStore()
+    agent = make_agent(tmp_path, store=store, llm=ScriptedLLM("ok"))
+    sender = {"email": "ada@example.com", "name": " Ada\nLovelace <x> "}
+    task = Task(
+        history=[Message(role="user", text="hello")],
+        metadata={"room_sender": sender, VERIFIED_SUB_KEY: "service:kobo"},
+    )
+
+    await agent.handle_task(task)
+
+    person = store.turns[0][1][0]
+    assert task.history[0].sender_label.endswith("<ada@example.com>, in the room's chat")
+    # A name cannot carry brackets of its own: the address shown is the room's.
+    assert (person["speaker"], person["name"]) == ("ada@example.com", "Ada Lovelace x")
+
+
+async def test_a_colleague_s_ask_is_recorded_as_an_agent_s_line(tmp_path):
+    store = TurnStore()
+    agent = make_agent(tmp_path, store=store, llm=ScriptedLLM("ok"))
+    task = Task.from_text("is the count done?")
+    task.metadata.update({"cabal_delegation_depth": 1, "daedalus_asked_by": "helper"})
+
+    await agent.handle_task(task)
+
+    assert store.turns[0][1][0]["speaker"] == "agent:helper"
+
+
 async def test_a_store_that_fails_is_traced_and_the_task_still_completes(tmp_path):
     store = TurnStore(error=RuntimeError("disk is full"))
     agent = make_agent(tmp_path, store=store, llm=ScriptedLLM("done"))

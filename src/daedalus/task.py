@@ -100,6 +100,13 @@ class Message(BaseModel):
     # (agent._label_room_sender, believed only under the room's verified sub);
     # task_from_a2a never sets it, so nothing else on the wire can claim a sender.
     sender_label: str | None = None
+    # A program that sent a turn, when the transport knows it was one: a stable
+    # id that says what kind it is (`app:<the app's id>` for another Slack app),
+    # and the name the transport shows for it. Memory files the turn under the
+    # id, so a program's words are never kept as a person's. Set by a transport
+    # only; task_from_a2a never sets either.
+    sender_agent: str | None = None
+    sender_name: str | None = None
 
 
 class Task(BaseModel):

@@ -28,11 +28,15 @@ class KeepingStore:
     async def commit(self, content: str) -> None:
         return None
 
-    async def remember(self, fact, *, speaker=None, conversation=None, owner=None) -> dict:
+    async def remember(
+        self, fact, *, speaker=None, conversation=None, owner=None, **held
+    ) -> dict:
         if self.error:
             raise self.error
+        # `held` is {"top": False} when the runtime holds the row below the top.
         self.kept.append(
             {"fact": fact, "speaker": speaker, "conversation": conversation, "owner": owner}
+            | held
         )
         if "password" in fact:
             return {"id": len(self.kept), "outcome": "saved", "redacted": True}
@@ -95,17 +99,23 @@ async def test_the_room_s_sender_is_the_speaker_only_when_the_room_is_believed(t
     assert await speaker("agent:other") is None
 
 
-async def test_a_colleague_s_ask_is_not_offered_the_tool(tmp_path):
-    store = KeepingStore()
-    llm = ScriptedLLM(remember_call(fact=FACT), "I can't keep that for a colleague.")
-    agent = make_agent(tmp_path, store=store, llm=llm)
-    task = Task.from_text("remember the freeze is Thursday 5pm")
-    task.metadata["cabal_delegation_depth"] = 1
+async def test_what_a_colleague_asks_to_have_kept_is_kept_as_that_agent_s(tmp_path):
+    async def kept(**metadata):
+        store = KeepingStore()
+        llm = ScriptedLLM(remember_call(fact=FACT), "Kept.")
+        agent = make_agent(tmp_path, store=store, llm=llm)
+        task = Task.from_text("remember the freeze is Thursday 5pm")
+        task.metadata.update({"cabal_delegation_depth": 1, **metadata})
+        await agent.handle_task(task)
+        assert [tool["function"]["name"] for tool in llm.tools_seen[0]] == ["memory__remember"]
+        return store.kept[0]
 
-    await agent.handle_task(task)
+    # A program's id, written by the runtime, and never the top weight.
+    named = await kept(daedalus_asked_by="Lab  Helper")
+    unnamed = await kept()
 
-    assert not llm.tools_seen[0]
-    assert store.kept == []
+    assert (named["speaker"], named["top"]) == ("agent:Lab-Helper", False)
+    assert (unnamed["speaker"], unnamed["top"]) == ("agent:unnamed", False)
 
 
 async def test_a_store_that_fails_is_told_to_the_model_and_the_task_completes(tmp_path):

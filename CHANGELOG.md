@@ -6,6 +6,34 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+### Upgrading
+
+- **The lines an agent reads about who said what are worded differently.** A kept line
+  names the person beside their id when the agent knows the name, and the block about
+  the person speaking names them the same way. Nothing needs changing in a bundle. A
+  test that pins the prompt text will need the new wording.
+
+### Added
+
+- **An agent knows a person by name, and as one person across the ids it meets them
+  under.** A chat member id and an email are tied together the first time a transport
+  gives both, so what a person said in one place comes back to them in another. Rows
+  kept before this are covered without a migration. With no name to go on the agent
+  uses the id, as before.
+- **Memory tells people and programs apart.** What another agent or an app says is
+  recorded under an id that marks it as a program's (`agent:<name>`, `app:<id>`). A
+  program can ask for a thing to be kept, and it is kept under its own id at the
+  middle weight; nothing is kept from a program in passing, and a program is never on
+  `memory.trusted`. `memory.remember` is now offered while the agent answers a
+  colleague; `memory.lookup` is still not.
+
+### Changed
+
+- **A kept line is found by meaning as soon as it is saved**, not only after the next
+  start. Upkeep reports the rows it filled in as `vectors`.
+- **The upkeep pass never raises a line's weight.** A line it settles keeps the weight
+  and the names it had.
+
 ## [0.13.0] — 2026-12-08
 
 ### Upgrading
