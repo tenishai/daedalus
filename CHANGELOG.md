@@ -26,6 +26,12 @@ Issue and pull request numbers all refer to this repository, written in full.
   middle weight; nothing is kept from a program in passing, and a program is never on
   `memory.trusted`. `memory.remember` is now offered while the agent answers a
   colleague; `memory.lookup` is still not.
+- **Two build args trim the runtime image for agents that don't need everything.**
+  `--build-arg DAEDALUS_EXTRAS=a2a,slack,aws` leaves out the `claude-code` extra (about
+  410 MB, mostly the SDK's bundled CLI); a bundle that asks for `--engine claude-code` on
+  such an image gets a failed task naming the missing extra. `--build-arg VERTEX=` leaves
+  out `google-cloud-aiplatform` (about 200 MB) for images that never route to Vertex.
+  The defaults keep all four extras and Vertex, so published images don't change.
 
 ### Changed
 
@@ -33,6 +39,17 @@ Issue and pull request numbers all refer to this repository, written in full.
   start. Upkeep reports the rows it filled in as `vectors`.
 - **The upkeep pass never raises a line's weight.** A line it settles keeps the weight
   and the names it had.
+
+### Fixed
+
+- **The runtime image is about 25% smaller (2.85 GB → 2.15 GB unpacked on amd64, same
+  packages inside).** The Dockerfile copied the build stage's wheels into their own layer
+  and removed them in a later one, so every pull still moved all of them; the wheels are
+  now bind-mounted from the build stage for the one `pip install` and never become a layer.
+  litestream's tarball likewise rode along beside the binary it had been unpacked into; it
+  is now fetched and unpacked in the build stage and only the binary is copied over (the
+  `litestream version` build proof stays). With both new build args empty the image is
+  1.24 GB.
 
 ## [0.13.0] — 2026-12-08
 
