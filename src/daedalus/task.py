@@ -5,6 +5,7 @@ Phase 1 carries text-only messages; A2A Parts arrive with the a2a transport.
 
 from __future__ import annotations
 
+import re
 import uuid
 from enum import IntEnum, StrEnum
 from typing import Literal
@@ -63,6 +64,20 @@ class ImagePart(BaseModel):
 
     data: str
     media_type: str
+
+
+# The email in a `Message.sender_label`. A label is `Name <email>, in #channel`
+# and a name is cleaned of angle brackets before it goes in
+# (transports.slack.sender_label), so the first pair that holds an address is
+# the one the transport or the agent wrote.
+_LABEL_EMAIL = re.compile(r"<([^\s<>()@]+@[^\s<>()@]+\.[^\s<>()@]+)>")
+
+
+def label_email(label: str | None) -> str | None:
+    """The email a sender label names, or None: a label with no address (the
+    Slack app cannot read emails), or no label at all."""
+    found = _LABEL_EMAIL.search(label or "")
+    return found.group(1) if found else None
 
 
 class Message(BaseModel):

@@ -625,6 +625,7 @@ class TechneMemoryStore:
         speaker: str | None = None,
         conversation: str | None = None,
         owner: str | None = None,
+        top: bool = True,
     ) -> dict:
         """Keep one statement a person asked the agent to remember. Returns
         {"id", "outcome"}: "saved" for a new row, "confirmed" when the same
@@ -636,19 +637,34 @@ class TechneMemoryStore:
         The store is searched first, so saying the same thing twice never makes
         a second row. No model is called. A secret in the statement is not
         kept: its value is replaced before the write (techne's redaction,
-        and memory/secret.py), and the result has "redacted": True."""
-        return await asyncio.to_thread(self._remember, fact, speaker, conversation, owner)
+        and memory/secret.py), and the result has "redacted": True.
+
+        `top=False` says this person's words do not reach the top weight (the
+        bundle's `memory.trusted` does not list them): a new row is kept at
+        the middle weight, a row kept lower comes up to it, and a row already
+        at the top is confirmed and otherwise left exactly as it is."""
+        return await asyncio.to_thread(self._remember, fact, speaker, conversation, owner, top)
 
     def _remember(
-        self, fact: str, speaker: str | None, conversation: str | None, owner: str | None
+        self,
+        fact: str,
+        speaker: str | None,
+        conversation: str | None,
+        owner: str | None,
+        top: bool = True,
     ) -> dict:
         said = fact.strip()
         fact = _no_secrets(said)
-        kept = self._remembered(fact, speaker, conversation, owner)
+        kept = self._remembered(fact, speaker, conversation, owner, top)
         return {**kept, "redacted": True} if fact != said else kept
 
     def _remembered(
-        self, fact: str, speaker: str | None, conversation: str | None, owner: str | None
+        self,
+        fact: str,
+        speaker: str | None,
+        conversation: str | None,
+        owner: str | None,
+        top: bool = True,
     ) -> dict:
         from techne.core import knowledge
 
@@ -664,20 +680,26 @@ class TechneMemoryStore:
                 "origin_session": session_id(conversation, owner),
             }
         kept = self._same_fact(fact)
+        weight = "high" if top else "medium"
         if kept is None:
             new = knowledge.store(
                 self.db_path,
                 fact,
                 type="fact",
                 tags=tag,
-                confidence="high",
+                confidence=weight,
                 source=REMEMBER_SOURCE,
                 provenance=provenance,
             )
             return {"id": new, "outcome": "saved"}
         tags = _tags(kept.get("tags"))
-        top = kept.get("confidence") == "high"
-        if top and (not tag or tag in tags):
+        was = kept.get("confidence")
+        # Nothing to raise: the row is at the top, or as high as this person's
+        # words go. A row at the top that somebody off the list says again is
+        # confirmed and not given a new revision: a revision would be weighed
+        # again by the filter, on the word of the person who repeated it.
+        held = was == "high" or was == weight
+        if held and (not tag or tag in tags or (not top and was == "high")):
             # Same statement, same person (or nobody named): the row stays as it
             # is and its confirmation date moves to now.
             knowledge.reaffirm(self.db_path, kept["id"])
@@ -694,12 +716,12 @@ class TechneMemoryStore:
             kept["content"],
             type="fact",
             tags=",".join(tags),
-            confidence="high",
+            confidence=weight,
             source=REMEMBER_SOURCE,
             provenance=provenance,
             supersedes=[kept["id"]],
         )
-        return {"id": new, "outcome": "confirmed" if top else "raised"}
+        return {"id": new, "outcome": "confirmed" if held else "raised"}
 
     def _same_fact(self, fact: str) -> dict | None:
         """The live `fact` row that already says this, or None. A statement is
@@ -748,6 +770,7 @@ class TechneMemoryStore:
         owner: str | None = None,
         same_as: int | None = None,
         settle: bool = False,
+        top: bool = True,
     ) -> dict:
         """Keep one thing the filter took from a conversation (#316), at
         `weight` (low, medium or high). Returns {"id", "outcome"}: "saved" for
@@ -764,7 +787,14 @@ class TechneMemoryStore:
         lines just read: it is not a repeat, and the row takes `weight` as it
         is, up or down. `own` marks the agent's own conclusion; `people` are
         the ids it rests on. Raises on failure; the filter logs it. No model
-        is called."""
+        is called.
+
+        `top=False` says these words do not reach the top weight (the
+        bundle's `memory.trusted` does not list who said them): a new row is
+        kept at the middle weight at most, and saying a thing again brings it
+        up to the middle and no further. A row already at the top stays
+        there. With `settle`, a row the remember tool saved at the top was
+        saved for a person on the list, and keeps the weight asked for."""
         return await asyncio.to_thread(
             self._keep,
             fact,
@@ -776,6 +806,7 @@ class TechneMemoryStore:
             owner,
             same_as,
             settle,
+            top,
         )
 
     def _keep(
@@ -789,12 +820,16 @@ class TechneMemoryStore:
         owner: str | None,
         same_as: int | None,
         settle: bool = False,
+        top: bool = True,
     ) -> dict:
         from techne.core import knowledge
 
         fact = fact.strip()
         if weight not in _STEP_UP:
             raise ValueError(f"weight must be low, medium or high, not {weight!r}")
+        asked = weight
+        if not top and weight == "high":
+            weight = "medium"
         if _no_secrets(fact) != fact or self._was_retired(fact):
             return {"id": None, "outcome": "refused"}
         if own:
@@ -830,7 +865,14 @@ class TechneMemoryStore:
         tags = _tags(kept.get("tags"))
         added = [tag for tag in said_by if tag not in tags]
         was = kept.get("confidence")
-        now = weight if settle else _STEP_UP.get(was, "medium")
+        if settle:
+            # The remember tool knew who sent the message it saved for, and
+            # held the row to what that person's words can weigh.
+            now = asked if was == "high" else weight
+        else:
+            now = _STEP_UP.get(was, "medium")
+            if not top and now == "high" and was != "high":
+                now = was
         if now == was and not added:
             knowledge.reaffirm(self.db_path, kept["id"])
             return {"id": kept["id"], "outcome": "confirmed"}
@@ -1059,7 +1101,9 @@ class TechneMemoryStore:
         """The lines of a recorded conversation the filter has not read yet, as
         {"lines": [{"role", "who", "when", "text"}], "through": row id}:
         what people said and what was answered, oldest first, after the last
-        FILTER_ROW. Tool calls are never lines. `through` is the newest row
+        FILTER_ROW. Tool calls are never lines. "trusted" is the ids the
+        conversation's record marks as on the bundle's `memory.trusted` list
+        (turns.TRUSTED_ROW), wherever in it they spoke. `through` is the newest row
         read, to hand to filtered(); None when there is nothing new. `since`
         is the time of the newest line read before these ("" when none was),
         to hand to known_to(). Raises on failure."""
@@ -1068,14 +1112,20 @@ class TechneMemoryStore:
     def _unfiltered(self, conversation: str, owner: str | None) -> dict:
         from techne.core.state import get_observations
 
+        from daedalus.memory.turns import TRUSTED_ROW
+
         if not self.db_path.exists():
-            return {"lines": [], "through": None, "since": ""}
+            return {"lines": [], "through": None, "since": "", "trusted": []}
         rows = _in_order(get_observations(self.db_path, session_id(conversation, owner)))
         read = _read_through(rows)
         lines: list[dict] = []
         through = None
         since = ""
+        trusted: set[str] = set()
         for row in rows:
+            if row.get("tool_name") == TRUSTED_ROW:
+                trusted.add(str(row.get("content") or "").strip())
+                continue
             if int(row.get("id") or 0) <= read:
                 if _said(row) is not None:
                     since = str(row.get("timestamp") or "")
@@ -1088,7 +1138,7 @@ class TechneMemoryStore:
                 {"role": role, "who": who, "when": str(row.get("timestamp") or ""), "text": text}
             )
             through = int(row["id"])
-        return {"lines": lines, "through": through, "since": since}
+        return {"lines": lines, "through": through, "since": since, "trusted": sorted(trusted)}
 
     async def filtered(
         self, conversation: str, through: int, *, owner: str | None = None, kept: int = 0
@@ -1436,7 +1486,12 @@ class TechneMemoryStore:
             self.db_path, char_budget=chars, half_life_days=self._half_life()
         )
         return [
-            {"id": row["id"], "content": row["content"], "speakers": _speakers(row["tags"])}
+            {
+                "id": row["id"],
+                "content": row["content"],
+                "speakers": _speakers(row["tags"]),
+                "own": OWN_TAG in _tags(row["tags"]),
+            }
             for row in rows
         ]
 
@@ -1516,7 +1571,15 @@ class TechneMemoryStore:
                 if full and full.get("content"):
                     content = full["content"]
                 self._note_used(row["id"])
-            hits.append({"content": content, "source": "local"})
+            hit = {"content": content, "source": "local"}
+            # Who said a kept row rides with it, so the prompt can say whose
+            # words it is (reading.said_by).
+            said = _tags(row.get("tags"))
+            if _speakers(row.get("tags")):
+                hit["speakers"] = _speakers(row.get("tags"))
+            elif OWN_TAG in said:
+                hit["own"] = True
+            hits.append(hit)
         return hits
 
     def _remote_hits(self, query: str, k: int) -> list[dict]:

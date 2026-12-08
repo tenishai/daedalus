@@ -735,6 +735,21 @@
           "title": "Filter",
           "default": false
         },
+        "trusted": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trusted"
+        },
         "filter_model": {
           "anyOf": [
             {

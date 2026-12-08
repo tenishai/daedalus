@@ -378,6 +378,7 @@ async def read_conversation(
     agent: str,
     owner: str | None = None,
     room: int | None = None,
+    limited: bool = False,
 ) -> dict:
     """One pass over a recorded conversation: read the lines the filter has
     not seen, ask about them when a person said something, keep what comes
@@ -394,9 +395,15 @@ async def read_conversation(
     An answer that could not be read still marks
     the lines read: the same lines would only fail the same way. A failed
     model call or write raises before the mark, so those lines are asked about
-    again."""
+    again.
+
+    `limited` says the bundle lists `memory.trusted`. A thing is then kept
+    with `top=False` unless the person who said it is one the store read as
+    on the list in this conversation (`unfiltered`'s "trusted"); the agent's
+    own conclusion, unless every person it rests on is."""
     new = await store.unfiltered(conversation, owner=owner)
     lines, through = new["lines"], new["through"]
+    trusted = set(new.get("trusted") or []) if limited else None
     result = {"lines": len(lines), "asked": False, "readable": True, "outcomes": []}
     result["response"] = None
     if through is None:
@@ -421,6 +428,11 @@ async def read_conversation(
                 if room <= 0:
                     continue
                 room -= 1
+            held = {}
+            if trusted is not None:
+                said_by = keep["people"] if keep["own"] else [keep["speaker"]]
+                if not said_by or not all(who in trusted for who in said_by):
+                    held["top"] = False
             kept = await store.keep(
                 keep["fact"],
                 weight=keep["weight"],
@@ -431,6 +443,7 @@ async def read_conversation(
                 owner=owner,
                 same_as=keep["same_as"],
                 settle=keep["settle"],
+                **held,
             )
             result["outcomes"].append(kept["outcome"])
     saved = sum(outcome not in NOT_KEPT for outcome in result["outcomes"])
@@ -483,10 +496,12 @@ class Lane:
         keeps_per_day: int = KEEPS_PER_DAY,
         clock=time.monotonic,
         today=_today,
+        limited: bool = False,
     ):
         self.store = store
         self.llm = llm
         self.agent = agent
+        self.limited = limited
         self.emit = emit or (lambda kind, **fields: None)
         self.due_lines = due_lines
         self.due_seconds = due_seconds
@@ -610,6 +625,7 @@ class Lane:
                 agent=self.agent,
                 owner=owner,
                 room=self.keeps_per_day - self.keeps,
+                limited=self.limited,
             )
         except Exception as exc:
             # The model was most likely asked; count it, so a failing model
