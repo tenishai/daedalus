@@ -10,7 +10,9 @@ with no model call: there is no queue and nothing for an owner to approve.
 Who said it is not an argument. The runtime knows who sent the message
 (`current_asking`, set by Agent.handle_task), and the model never gets to name
 the speaker, so a message cannot make the agent keep something under another
-person's name.
+person's name. The sender may be a program, another agent or an app: what it
+asks to have kept is kept under its own id, as a program's, and never at the
+top weight.
 
 memory.lookup: find what was kept, and what was said in earlier conversations,
 by topic, by a window of days, or both. A person says "what did we say about
@@ -26,6 +28,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date
 
+from daedalus.memory.people import is_agent
 from daedalus.memory.reading import lookup_text
 
 REMEMBER_TOOL = "memory.remember"
@@ -58,13 +61,16 @@ _NO_SECRET = (
 class Asking:
     """The conversation a task is answering and who sent its newest message.
     `speaker` is the transport's id for that person (a Slack user id, the
-    room's believed sign-in), or None when the transport has none to give."""
+    room's believed sign-in), a program's id when a program sent it
+    (`agent:<name>`, `app:<id>`: memory.people), or None when the transport
+    has none to give."""
 
     conversation: str
     owner: str | None = None
     speaker: str | None = None
     # False when the bundle lists `memory.trusted` and this person is not on
-    # it: what they ask to have kept is kept below the top weight.
+    # it, and for a program always: what they ask to have kept is kept below
+    # the top weight.
     top: bool = True
 
 
@@ -90,9 +96,12 @@ class MemoryToolProvider:
     which of the two are offered. `conversations` says the agent records its
     turns, so a lookup can promise what was said and not only what was kept.
 
-    Not `knowledge_only`: remember writes and lookup reads a person's earlier
-    conversations, so both are withheld while the agent answers a colleague,
-    and only a person's request reaches them."""
+    Not `knowledge_only` as a whole: lookup reads a person's earlier
+    conversations, so it is withheld while the agent answers a colleague.
+    remember is offered there (`knowledge_only_names`): it uses no credential,
+    and what a colleague asks to have kept is kept as that agent's words."""
+
+    knowledge_only_names = frozenset({REMEMBER_TOOL})
 
     def __init__(
         self,
@@ -120,7 +129,7 @@ class MemoryToolProvider:
             "name": REMEMBER_TOOL,
             "description": (
                 "Keep something in your long-term memory. Call it when the person "
-                "you are answering asks you to remember, note or keep something: "
+                "or agent you are answering asks you to remember, note or keep something: "
                 "a fact, a decision, a preference, how they want a thing done. "
                 "Use it only for what they asked you to keep. It is saved at "
                 "once and recalled in later conversations. When nobody asked "
@@ -213,7 +222,9 @@ class MemoryToolProvider:
         asking = current_asking.get()
         # `top` is passed only when it is False, so a store written before the
         # argument existed still serves a bundle with no list.
-        held = {} if asking is None or asking.top else {"top": False}
+        held = {}
+        if asking is not None and (not asking.top or is_agent(asking.speaker)):
+            held = {"top": False}
         kept = await self.store.remember(
             fact,
             speaker=asking.speaker if asking else None,

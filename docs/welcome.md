@@ -197,7 +197,10 @@ and gateway issue-tracker tools; it needs those two blocks on.
   queue and nothing to approve. A password, key or token in the statement is left
   out of what is kept, and the agent is told so. List `memory.remember` in
   `tools.allow`, as for any
-  tool. It is not offered while the agent answers a colleague. Reach for it when:
+  tool. Another agent or app can ask for a thing to be kept too: it is kept under
+  that program's own id, marked as a program's words, and never at the top weight.
+  The agent knows a person by every id it has seen for them (a chat member id and an
+  email are one person) and by name when the transport gives one. Reach for it when:
   people should be able to teach the agent in the conversation they are already in.
 - **`memory.weighted: true`** (with `memory.personal: techne`, off by default): the
   agent reads its memory by weight, inside fixed ceilings. What it keeps at techne's
@@ -248,7 +251,8 @@ and gateway issue-tracker tools; it needs those two blocks on.
   thing again raises it. What everyone else says is still kept and still carries
   who said it, so the agent can pick a conversation back up with them; it is read
   when it bears on the message, not in every prompt. Who is speaking comes from the
-  transport, never from the model. Reach for it when: many people talk to the agent
+  transport, never from the model. A program (another agent, an app) is never on
+  the list. Reach for it when: many people talk to the agent
   and a few of them decide what it should always know.
 - **`memory.upkeep: true`** (with `memory.personal: techne`, off by default): memory
   is looked after on a timer inside the agent, every `memory.upkeep_minutes` (60 by

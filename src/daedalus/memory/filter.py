@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from daedalus.memory import secret
+from daedalus.memory.people import clean_name, is_agent
 
 log = logging.getLogger(__name__)
 
@@ -118,7 +119,15 @@ is not shown to anyone now; it is read in later conversations.
 
 Write each thing as one plain sentence that will stand on its own months from \
 now. Say who said it and the day, with the person's id exactly as shown: \
-"U1 said on 2026-03-02 that the staging database is resized on Fridays."
+"U1 said on 2026-03-02 that the staging database is resized on Fridays." \
+When a name is shown in brackets after the id, write the name first and the \
+id in brackets: "Dana Reyes (U1) said on 2026-03-02 that ...". In "who" and \
+"people" give the id alone.
+
+An id that starts with "agent:" or "app:" is a program: another assistant or \
+an app, not a person. Keep nothing from a program's lines, and no conclusion \
+that rests on them. The one exception is a row marked "(saved just now)", \
+described below: give its number in "same_as", with "medium" at most.
 
 Weight:
 - "high": a person asked for it to be kept, in any words ("remember", "don't \
@@ -180,6 +189,9 @@ def question(lines: list[dict], *, agent: str, known: list[dict] | None = None) 
     for line in lines[-LINES_LIMIT:]:
         person = line.get("role") == "user"
         who = (line.get("who") or "a person") if person else "assistant"
+        name = clean_name(line.get("name")) if person and line.get("who") else ""
+        if name:
+            who = f"{who} ({name})"
         text = _cut(line["text"], PERSON_LINE_LIMIT if person else REPLY_LINE_LIMIT)
         said.append(f"[{str(line.get('when') or '')[:16]}] {who}: {text}")
     rows = [
@@ -245,6 +257,21 @@ def _said_in(sentence: str, spoken: str, ids: set[str]) -> bool:
     return len(one & other) >= min(2, len(one), len(other))
 
 
+def _who(value, speakers: set[str]) -> str | None:
+    """The id in `speakers` an answer names: the id itself, or the one id
+    written out inside it ("Dana Reyes (U1)"), else None."""
+    if not isinstance(value, str):
+        return None
+    if value in speakers:
+        return value
+    inside = [
+        who
+        for who in speakers
+        if re.search(rf"(?<![\w@.:-]){re.escape(who)}(?![\w@-])", value)
+    ]
+    return inside[0] if len(inside) == 1 else None
+
+
 def parse(
     reply: str, lines: list[dict], known: list[dict] | None = None
 ) -> tuple[list[dict], bool]:
@@ -258,7 +285,13 @@ def parse(
     it again. `same_as` is only a row that was shown, that the person's lines
     bear out, and that shares the sentence's words when a sentence is given.
     The agent's own conclusion is medium whatever the answer says, and names
-    no speaker.
+    no speaker. A name a line carries for its speaker ("name") is no more a
+    word of the sentence than the id is.
+
+    Nothing is kept from a program's lines (people.is_agent), and no
+    conclusion that rests on one or that was reached where a program spoke
+    and no person is named for it. What a program asked the remember tool to
+    keep is a "new" row like any other.
 
     A row the remember tool saved during these lines ("new") is a person's
     statement: `settle` is set, so the store gives it this weight, and a
@@ -275,6 +308,13 @@ def parse(
         if line.get("role") == "user":
             said.setdefault(line.get("who") or None, []).append(str(line.get("text") or ""))
     speakers = {who for who in said if who}
+    programs = {who for who in speakers if is_agent(who)}
+    # Ids and names: who said a thing is not what it is about.
+    named = speakers | {
+        clean_name(line.get("name"))
+        for line in lines
+        if line.get("role") == "user" and line.get("who") and line.get("name")
+    }
     everyone = " ".join(text for texts in said.values() for text in texts)
     shown = {row["id"]: row for row in (known or [])[:KNOWN_LIMIT]}
     answered: set[int] = set()
@@ -292,32 +332,37 @@ def parse(
             fact = ""
         weight = item.get("weight")
         own = item.get("own") is True
-        who = item.get("who")
-        who = who if isinstance(who, str) and who in speakers else None
+        who = _who(item.get("who"), speakers)
+        people = item.get("people") if isinstance(item.get("people"), list) else []
+        people = [person for person in (_who(one, speakers) for one in people) if person]
         same_as = item.get("same_as")
         row = shown.get(same_as) if type(same_as) is int else None
         if row is not None and row.get("new"):
             own = False
         elif own:
-            if row is not None and not (fact and _alike(fact, row["content"], speakers)):
+            if programs and (not people or any(person in programs for person in people)):
+                continue  # it may rest on what a program said
+            if row is not None and not (fact and _alike(fact, row["content"], named)):
                 row = None
         else:
             if speakers and who is None:
                 continue  # nobody by that id spoke in these lines
+            if who in programs:
+                continue  # a program said it; no person did
             spoken = " ".join(said[who]) if who else everyone
             if row is not None and not (
-                _said_in(row["content"], spoken, speakers)
-                and (not fact or _alike(fact, row["content"], speakers))
+                _said_in(row["content"], spoken, named)
+                and (not fact or _alike(fact, row["content"], named))
             ):
                 row = None
             if row is None and fact:
-                if not _said_in(fact, spoken, speakers):
+                if not _said_in(fact, spoken, named):
                     continue  # the assistant said it; no person did
                 row = next(
                     (
                         saved
                         for saved in shown.values()
-                        if saved.get("new") and _alike(fact, saved["content"], speakers)
+                        if saved.get("new") and _alike(fact, saved["content"], named)
                     ),
                     None,
                 )
@@ -345,14 +390,13 @@ def parse(
             continue
         if row is not None:
             answered.add(row["id"])
-        people = item.get("people") if isinstance(item.get("people"), list) else []
         keeps.append(
             {
                 "fact": fact,
                 "weight": MEDIUM if own else weight,
                 "speaker": None if own else who,
                 "own": own,
-                "people": [person for person in people if person in speakers] if own else [],
+                "people": people if own else [],
                 "same_as": row["id"] if row is not None else None,
                 "settle": bool(row is not None and row.get("new")),
                 "retire": False,

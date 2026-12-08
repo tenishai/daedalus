@@ -49,6 +49,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Iterable
 
+from daedalus.memory.people import APP, is_agent
 from daedalus.protocols import DenyAll, Handler
 from daedalus.task import FOLLOWED_KEY, ImagePart, Message, ReasonCode, Task, TaskState
 
@@ -1736,6 +1737,9 @@ class SlackTransport:
             self._bot_turns.pop((channel, thread), None)
         sender = event.get("user")
         sender = sender if isinstance(sender, str) and sender else None
+        # A program's turn carries the app's own id, so memory never files its
+        # words under a person (Message.sender_agent).
+        app = event.get("app_id") or event.get("bot_id") or sender
         await self._turn(
             handler,
             channel=channel,
@@ -1756,6 +1760,8 @@ class SlackTransport:
             ),
             adopt=thread == ts and self._addressed_to_us(event),
             person=not from_bot,
+            sender_agent=f"{APP}{app or 'unknown'}" if from_bot else None,
+            sender_name=_app_name(event) if from_bot else None,
         )
 
     async def _handle_reaction(self, event: dict, handler: Handler) -> None:
@@ -1803,6 +1809,7 @@ class SlackTransport:
         thread = message.get("thread_ts") or ts
         program, shown, _email = await self._who(reactor)
         asked_by: str | None = None
+        app_name: str | None = None
         if program is False:
             now = time.monotonic()
             recent = [t for t in self._reaction_window if now - t < _BOT_WINDOW_SECONDS]
@@ -1832,6 +1839,7 @@ class SlackTransport:
                 await self._api.react(channel, ts, _BOT_LIMIT_REACTION)
                 return
             label = shown.strip() or reactor
+            app_name = label
             who = f"The Slack app {label}, not a person,"
             if self.bot_mentions == BOTS_KNOWLEDGE:
                 asked_by = label
@@ -1858,6 +1866,8 @@ class SlackTransport:
             adopt=thread == ts,
             empty="(the message has no text)",
             person=program is False,
+            sender_agent=None if program is False else f"{APP}{reactor}",
+            sender_name=app_name,
         )
 
     async def _turn(
@@ -1875,13 +1885,17 @@ class SlackTransport:
         adopt: bool,
         empty: str = "(image)",
         person: bool = False,
+        sender_agent: str | None = None,
+        sender_name: str | None = None,
     ) -> None:
         """One admitted ask, from its first reaction to the reply: `ts` is the
         message the marks go on, `thread` where the answer lands. `preface` is
         put above the words when they are not simply a person's message to the
         agent; `asked_by` names a program whose ask runs knowledge-only;
         `person` says `sender` is a person, whose label the turn carries for
-        the model (a program's turn has none)."""
+        the model (a program's turn has none). `sender_agent` and
+        `sender_name` are a program's own id and the name Slack shows for it
+        (Message.sender_agent)."""
         # React immediately -- before any (possibly slow, sequential) image
         # downloads below -- so the sender sees SOMETHING within
         # milliseconds instead of after every attachment finishes fetching
@@ -1923,6 +1937,8 @@ class SlackTransport:
                 images=images or None,
                 sender=sender,
                 sender_label=label,
+                sender_agent=sender_agent,
+                sender_name=sender_name if sender_agent else None,
             )
         )
         task.state = TaskState.SUBMITTED
@@ -2122,12 +2138,19 @@ class SlackTransport:
             for entry in found["history"]:
                 if not isinstance(entry, dict) or entry.get("role") not in {"user", "agent"}:
                     continue
+                sender, program = entry.get("sender"), entry.get("sender_agent")
+                if isinstance(sender, str) and is_agent(sender):
+                    # The store's copy names a program by its own id.
+                    sender, program = None, sender
+                program = program if isinstance(program, str) and program else None
                 message = Message(
                     role=entry["role"],
                     text=str(entry.get("text") or ""),
-                    sender=entry.get("sender"),
+                    sender=sender,
+                    sender_agent=program,
+                    sender_name=entry.get("sender_name") if program else None,
                 )
-                if message.role == "user" and message.sender:
+                if message.role == "user" and message.sender and not program:
                     # The label is not journaled (it is for the model's eyes only,
                     # the id is the record); it is looked up again, cached per
                     # person like any live turn's.

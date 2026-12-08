@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 from contextvars import ContextVar
 
+from daedalus.memory.people import APP, is_agent, label_name
 from daedalus.task import FOLLOWED_KEY, Task, label_email
 
 PERSON = "person"
@@ -122,6 +123,18 @@ def _tool_text(call: dict) -> str:
     return "\n".join(lines)
 
 
+def _known_as(message, who: str) -> tuple[str | None, list[str]]:
+    """(name, other ids) the transport gave for who sent `message`: for a
+    person the name and the email in their label, for a program the name the
+    transport shows and the id of the account it writes from."""
+    if message.sender_agent:
+        other = f"{APP}{message.sender}" if message.sender else None
+        return message.sender_name, [other] if other and other != who else []
+    email = (label_email(message.sender_label) or "").casefold()
+    also = [email] if email and email != who.casefold() else []
+    return label_name(message.sender_label), also
+
+
 def turn_rows(
     task: Task,
     tools: TurnTools | None = None,
@@ -131,7 +144,11 @@ def turn_rows(
 ) -> list[dict]:
     """The newest turn of a completed task, oldest row first, as
     {"kind": "person" | "tool" | "reply", "text"} plus "speaker" on a person's
-    row when the transport knew who spoke and "tool" on a tool's row.
+    row when the transport knew who spoke and "tool" on a tool's row. A row
+    with a speaker also has "name" and "also" when the transport gave a name
+    or another id for the same sender (the email beside a Slack id). A
+    program's turn (Message.sender_agent) is a "person" row whose speaker is
+    the program's id (memory/people.py).
 
     Slack keeps one Task per thread and a2a may carry earlier history, so only
     the tail counts: the user messages after the previous reply, then this
@@ -165,10 +182,20 @@ def turn_rows(
         if not text.strip():
             continue
         row = {"kind": PERSON, "text": text}
-        who = message.sender or (speaker if index == len(said) - 1 else None)
+        newest = index == len(said) - 1
+        who = message.sender_agent or message.sender or (speaker if newest else None)
         if who:
             row["speaker"] = who
-            if trusted is not None and on_list(trusted, who, label_email(message.sender_label)):
+            name, also = _known_as(message, who)
+            if name:
+                row["name"] = name
+            if also:
+                row["also"] = also
+            # A program is never on the list, whatever the list says.
+            listed = not is_agent(who) and on_list(
+                trusted, who, label_email(message.sender_label)
+            )
+            if trusted is not None and listed:
                 rows.append({"kind": TOOL, "tool": TRUSTED_ROW, "text": who})
         rows.append(row)
     for call in tools.calls if tools is not None else []:
