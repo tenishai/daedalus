@@ -6,6 +6,8 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-12-08
+
 ### Upgrading
 
 - **The lines an agent reads about who said what are worded differently.** A kept line
