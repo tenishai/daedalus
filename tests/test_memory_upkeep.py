@@ -20,7 +20,9 @@ TURN = [
     {"kind": "tool", "tool": "search", "text": "{}"},
     {"kind": "reply", "text": "Noted."},
 ]
-NOTHING_DONE = {"closed": 0, "merged": 0, "reaffirmed": 0, "settled": 0, "failed": []}
+NOTHING_DONE = {
+    "closed": 0, "merged": 0, "reaffirmed": 0, "settled": 0, "vectors": 0, "failed": [],
+}
 
 
 @pytest.fixture

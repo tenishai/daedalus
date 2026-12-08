@@ -2236,6 +2236,9 @@ async def test_another_apps_mention_is_answered_as_a_colleagues_ask():
         "(From the Slack app Scout, not a person.)\nstatus?"
     )
     assert ("60.0", "white_check_mark") in api.reacts
+    # The message says a program sent it, under the app's own id and name.
+    newest = handler.tasks[0].history[0]
+    assert (newest.sender_agent, newest.sender_name) == (f"app:{ASKER_BOT}", "Scout")
 
 
 async def test_a_persons_turn_after_a_bots_keeps_every_tool():
