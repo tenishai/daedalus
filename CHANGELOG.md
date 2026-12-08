@@ -16,11 +16,11 @@ Issue and pull request numbers all refer to this repository, written in full.
 ### Added
 
 - **An agent knows a person by name, and as one person across the ids it meets them
-  under.** A chat member id and an email are tied together the first time a transport
+  under** (tenishai/daedalus#332). A chat member id and an email are tied together the first time a transport
   gives both, so what a person said in one place comes back to them in another. Rows
   kept before this are covered without a migration. With no name to go on the agent
   uses the id, as before.
-- **Memory tells people and programs apart.** What another agent or an app says is
+- **Memory tells people and programs apart** (tenishai/daedalus#332). What another agent or an app says is
   recorded under an id that marks it as a program's (`agent:<name>`, `app:<id>`). A
   program can ask for a thing to be kept, and it is kept under its own id at the
   middle weight; nothing is kept from a program in passing, and a program is never on
