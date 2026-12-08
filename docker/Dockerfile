@@ -43,6 +43,9 @@
 # named contexts below. The build itself never reads these two: they are the pins, kept
 # beside the floors they satisfy (techne's matches requirements-sources.txt).
 ARG TECHNE_VERSION=0.19.1
+# What gets installed; see the build stage for how to slim an image down.
+ARG DAEDALUS_EXTRAS=a2a,slack,aws,claude-code
+ARG VERTEX=1
 ARG LIMINAL_VERSION=0.11.0
 FROM scratch AS techne
 FROM scratch AS liminal
@@ -55,6 +58,8 @@ FROM python:3.12-slim AS build
 ARG EXTRA_INDEX_URL=""
 ARG AR_TOKEN=""
 ARG DIARY=""
+ARG DAEDALUS_EXTRAS
+ARG VERTEX
 
 COPY --from=techne / /src/techne
 COPY --from=liminal / /src/liminal
@@ -62,6 +67,10 @@ COPY --from=daffyne / /src/daffyne
 COPY . /src/daedalus
 # google-cloud-aiplatform: litellm's vertex_ai/* routes import the vertexai
 # SDK at call time — the platform's default model provider, so baked in here.
+# An image that never routes to Vertex can drop it with --build-arg VERTEX= (about
+# 200 MB), and drop the claude-code extra (about 410 MB, mostly the SDK's bundled
+# CLI) with --build-arg DAEDALUS_EXTRAS=a2a,slack,aws. The engine imports the SDK
+# lazily and replies with what's missing when a bundle asks for --engine claude-code.
 # techne[vectors] (0.16.1 wave): resolve the vectors extra's dependency
 # closure (sqlite-vec, numpy, fastembed/onnxruntime on py3.12) into wheels
 # alongside everything else.
@@ -71,7 +80,7 @@ RUN if [ -f /src/techne/pyproject.toml ]; then TECHNE="tenish-techne[vectors] @ 
       echo "techne/liminal: pass --build-context for each, or --build-arg EXTRA_INDEX_URL=… (see the header)" >&2; exit 1; fi \
  && if [ -f /src/daffyne/pyproject.toml ]; then DAFFYNE="daffyne @ file:///src/daffyne"; elif [ -n "$DIARY" ]; then DAFFYNE="daffyne>=0.1.0"; else DAFFYNE=""; fi \
  && if [ -n "$AR_TOKEN" ]; then EXTRA_INDEX_URL="$(echo "$EXTRA_INDEX_URL" | sed "s#://#://oauth2accesstoken:${AR_TOKEN}@#")"; fi \
- && PIP_EXTRA_INDEX_URL="$EXTRA_INDEX_URL" pip wheel --wheel-dir /wheels "$TECHNE" "$LIMINAL" "/src/daedalus[a2a,slack,aws,claude-code]" "google-cloud-aiplatform>=1.38" ${DAFFYNE:+"$DAFFYNE"}
+ && PIP_EXTRA_INDEX_URL="$EXTRA_INDEX_URL" pip wheel --wheel-dir /wheels "$TECHNE" "$LIMINAL" "/src/daedalus[$DAEDALUS_EXTRAS]" ${VERTEX:+"google-cloud-aiplatform>=1.38"} ${DAFFYNE:+"$DAFFYNE"}
 
 FROM python:3.12-slim
 # No default: BuildKit fills TARGETARCH from --platform only when the ARG is declared bare.
@@ -95,15 +104,19 @@ ADD https://github.com/benbjohnson/litestream/releases/download/v0.3.13/litestre
 RUN tar -C /usr/local/bin -xzf /tmp/litestream.tar.gz litestream && rm /tmp/litestream.tar.gz \
  && litestream version   # build proof: a binary for the wrong architecture fails here, not in a pod
 
-COPY --from=build /wheels /wheels
-RUN pip install --no-cache-dir --no-index --find-links=/wheels "tenish-daedalus[a2a,slack,aws,claude-code]" "tenish-techne[vectors]" tenish-liminal google-cloud-aiplatform \
- && if ls /wheels/daffyne-*.whl >/dev/null 2>&1; then pip install --no-cache-dir --no-index --find-links=/wheels daffyne && python -c "import daffyne.techne_source"; fi \
- && rm -rf /wheels
+# The wheels are mounted for this one step, not copied: a COPY layer stays in the image
+# even after a later `rm -rf /wheels` (it was 352 MB at 0.13.0).
+ARG DAEDALUS_EXTRAS
+ARG VERTEX
+RUN --mount=type=bind,from=build,source=/wheels,target=/wheels \
+    pip install --no-cache-dir --no-index --find-links=/wheels "tenish-daedalus[$DAEDALUS_EXTRAS]" "tenish-techne[vectors]" tenish-liminal ${VERTEX:+google-cloud-aiplatform} \
+ && if ls /wheels/daffyne-*.whl >/dev/null 2>&1; then pip install --no-cache-dir --no-index --find-links=/wheels daffyne && python -c "import daffyne.techne_source"; fi
 # Build proof: a stale cached techne wheel once shipped an image whose
 # knowledge.py imported symbols its own database.py lacked -- every agent
 # crashlooped at seed time. Fail the BUILD, not the fleet.
 RUN python -c "import daedalus, techne; from techne.core.database import connect, like_escape; from techne.core import knowledge"
-RUN python -c "import claude_agent_sdk"   # the Claude Code engine (--engine claude-code), with its bundled CLI
+# the Claude Code engine (--engine claude-code), with its bundled CLI, when the extra is in
+RUN case ",$DAEDALUS_EXTRAS," in *,claude-code,*) python -c "import claude_agent_sdk";; esac
 
 RUN python -c "from techne.core.embeddings import backend_available; assert backend_available(), 'no embedding backend'"
 # Version floor (0.19.1, matching pyproject.toml): techne may arrive as a named build context,
