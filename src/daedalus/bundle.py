@@ -628,6 +628,16 @@ class MemorySpec(_WarnExtra):
     # lines takes the weight the lines call for. Off by default. Needs
     # `personal: techne` and `record_turns`.
     filter: bool = False
+    # The people whose words can be kept at the top weight, the rows that are
+    # in every prompt: each entry an email, or a transport's own id for a
+    # person (a Slack user id). Absent (the default) = anyone the agent talks
+    # to, as before. With a list, what anyone else says or asks to have kept
+    # is still kept and tied to them, at the middle weight at most, and saying
+    # it again does not raise it. A person is matched by the email their
+    # workspace or the room's sign-in gives for them; where no email can be
+    # read (the Slack app lacks users:read.email) only an id on the list
+    # matches. An empty list names nobody.
+    trusted: list[str] | None = None
     # The model the filter asks, as a litellm model id on the same endpoint and
     # key as `model`. Absent (the default) = the agent's own model. The answer
     # is a short list, so a smaller model of the same family is usually enough.

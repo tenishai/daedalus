@@ -240,6 +240,16 @@ and gateway issue-tracker tools; it needs those two blocks on.
   on with it, so low rows are shown only to the person who said them. Reach for it
   when: the agent should learn from the people it works with, not only from its
   owner.
+- **`memory.trusted`** (a list, with `memory.remember` or `memory.filter`; absent by
+  default): the people whose words the agent keeps in mind in every conversation.
+  Each entry is a person's email or a transport's id for them (a Slack member id).
+  Without the list anyone's can be, as above. With it, only a listed person's
+  "remember that ..." is kept at the top weight, and only a listed person saying a
+  thing again raises it. What everyone else says is still kept and still carries
+  who said it, so the agent can pick a conversation back up with them; it is read
+  when it bears on the message, not in every prompt. Who is speaking comes from the
+  transport, never from the model. Reach for it when: many people talk to the agent
+  and a few of them decide what it should always know.
 - **`memory.upkeep: true`** (with `memory.personal: techne`, off by default): memory
   is looked after on a timer inside the agent, every `memory.upkeep_minutes` (60 by
   default). A pass calls no model and deletes nothing that was kept: it closes

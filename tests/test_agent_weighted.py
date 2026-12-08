@@ -98,8 +98,8 @@ async def test_the_memory_part_is_the_same_size_for_a_thousand_rows_and_ten_thou
     assert len(big) == len(small)
     memory = big[big.index(reading.ALWAYS_HEADING) :]
     ceilings = reading.ALWAYS_CHARS + reading.PERSON_CHARS + reading.SEARCH_CHARS
-    # The rows fit their ceilings; the clock and the headings are the rest.
-    assert len(memory) < ceilings + 1_500
+    # The rows fit their ceilings; the intros, the clock and the headings are the rest.
+    assert len(memory) < ceilings + 2_500
     # A row that was cut says so.
     assert memory.count(reading.CLIPPED) == 3
     assert reading.clip("d" * 500, 100).endswith(reading.CLIPPED)

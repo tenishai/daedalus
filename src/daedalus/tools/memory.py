@@ -63,6 +63,9 @@ class Asking:
     conversation: str
     owner: str | None = None
     speaker: str | None = None
+    # False when the bundle lists `memory.trusted` and this person is not on
+    # it: what they ask to have kept is kept below the top weight.
+    top: bool = True
 
 
 # A contextvar for the reason current_context_id is one: concurrent tasks.
@@ -208,11 +211,15 @@ class MemoryToolProvider:
                 "and call again"
             )
         asking = current_asking.get()
+        # `top` is passed only when it is False, so a store written before the
+        # argument existed still serves a bundle with no list.
+        held = {} if asking is None or asking.top else {"top": False}
         kept = await self.store.remember(
             fact,
             speaker=asking.speaker if asking else None,
             conversation=asking.conversation if asking else None,
             owner=asking.owner if asking else None,
+            **held,
         )
         reply = _REPLIES.get(kept.get("outcome"), _REPLIES["saved"])
         return reply + _NO_SECRET if kept.get("redacted") else reply

@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 from contextvars import ContextVar
 
-from daedalus.task import FOLLOWED_KEY, Task
+from daedalus.task import FOLLOWED_KEY, Task, label_email
 
 PERSON = "person"
 TOOL = "tool"
@@ -28,6 +28,29 @@ REPLY = "reply"
 # reads it back with the conversation, so a restart keeps following (#310).
 FOLLOWED_ROW = "daedalus.followed"
 FOLLOWED_TEXT = "The agent answers in this conversation without being mentioned each time."
+
+# The row that says the person whose line comes next is on the bundle's
+# `memory.trusted` list; its text is that person's id. Who is on the list is
+# decided when the line is recorded, from what the transport knew then, and
+# kept with the conversation: the filter reads the lines later, maybe after a
+# restart, and must not have to ask anybody again.
+TRUSTED_ROW = "daedalus.trusted"
+
+
+def trusted_ids(listed: list[str] | None) -> frozenset[str] | None:
+    """A bundle's `memory.trusted` ready to match against: None when the bundle
+    has no list (anyone's words can reach the top weight)."""
+    if listed is None:
+        return None
+    return frozenset(str(entry).strip().casefold() for entry in listed if str(entry).strip())
+
+
+def on_list(trusted: frozenset[str] | None, *ids: str | None) -> bool:
+    """True when there is no list, or one of `ids` (a transport's id for a
+    person, their email) is on it. Case does not count."""
+    if trusted is None:
+        return True
+    return any(one.strip().casefold() in trusted for one in ids if one)
 
 # A row is a record of what happened, not a copy of the payload. What people and
 # the agent said is kept whole; a tool call is its name, its arguments and the
@@ -100,7 +123,11 @@ def _tool_text(call: dict) -> str:
 
 
 def turn_rows(
-    task: Task, tools: TurnTools | None = None, *, speaker: str | None = None
+    task: Task,
+    tools: TurnTools | None = None,
+    *,
+    speaker: str | None = None,
+    trusted: frozenset[str] | None = None,
 ) -> list[dict]:
     """The newest turn of a completed task, oldest row first, as
     {"kind": "person" | "tool" | "reply", "text"} plus "speaker" on a person's
@@ -113,7 +140,11 @@ def turn_rows(
     whose history does not end in a reply has no turn to record.
 
     The first recorded turn of a conversation the transport follows opens with
-    one FOLLOWED_ROW, so the mark is written once and not on every turn."""
+    one FOLLOWED_ROW, so the mark is written once and not on every turn.
+
+    `trusted` is the bundle's list (trusted_ids), None without one. With it, a
+    person's row whose speaker is on the list, by id or by the email in the
+    message's label, has one TRUSTED_ROW in front of it."""
     history = task.history
     if not history or history[-1].role != "agent":
         return []
@@ -137,6 +168,8 @@ def turn_rows(
         who = message.sender or (speaker if index == len(said) - 1 else None)
         if who:
             row["speaker"] = who
+            if trusted is not None and on_list(trusted, who, label_email(message.sender_label)):
+                rows.append({"kind": TOOL, "tool": TRUSTED_ROW, "text": who})
         rows.append(row)
     for call in tools.calls if tools is not None else []:
         rows.append({"kind": TOOL, "tool": call["name"], "text": _tool_text(call)})

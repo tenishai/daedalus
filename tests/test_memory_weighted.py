@@ -30,7 +30,7 @@ async def test_a_remembered_fact_is_read_without_a_search_finding_it(store):
     got = await store.reading("an unrelated question about lunch", speaker="U2")
 
     assert got["always"] == [
-        {"id": 1, "content": "The freeze starts Thursday at 5pm.", "speakers": ["U1"]}
+        {"id": 1, "content": "The freeze starts Thursday at 5pm.", "speakers": ["U1"], "own": False}
     ]
     assert got["person"] == [] and got["hits"] == []
 

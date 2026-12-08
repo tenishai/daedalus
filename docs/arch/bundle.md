@@ -1,8 +1,8 @@
 ---
 card: arch-card:daedalus-bundle
-updated: 2026-12-07
-anchor: src/daedalus/bundle.py sha=f35fe158064200b33d3206203bf5d799afd9b82c
-anchor: docs/bundle.schema.json sha=80e5f1f659e02590b8f063969c170f38dd9fe8a5
+updated: 2026-12-08
+anchor: src/daedalus/bundle.py sha=0259aab19a48ddf84295999e15ad8fcfe5e2c4e2
+anchor: docs/bundle.schema.json sha=7e846284f705454cd08e5a787d82bb10ee806ac0
 ---
 # bundle — agent.yaml schema and the bundle directory
 
@@ -20,6 +20,7 @@ INVARIANTS:
 - `memory.filter` (#316) is off by default and needs `memory.personal: techne` and `memory.record_turns: true`, refused at load otherwise: the filter reads recorded turns and nothing else. On, Agent._filter_lane_from_spec builds the lane (memory/filter.py) when the store has `unfiltered`, `known_to`, `keep` and `filtered`. `memory.filter_model` is a litellm id on the agent's own `model.api_base` and key; absent, the lane asks `model.id` with thinking off. No tool is added and `tools.allow` is not involved (see approvals card for when the lane runs, protocols card for the store calls).
 - `memory.upkeep` (#315) is off by default and needs `memory.personal: techne`, refused at load otherwise. On, Agent._upkeep_from_spec builds the timer (memory/upkeep.py) when the store has `maintain`; `memory.upkeep_minutes` is the interval, 60 by default, 5 to 1440. It does not need `memory.filter`; with the lane it also hands over unread conversations. No tool is added (see approvals card for when a pass runs, protocols card for the store calls).
 - `memory.remember` (#316) is off by default and needs `memory.personal: techne`, refused at load otherwise. On, Agent._tools_from_spec lists the `memory.remember` tool (tools/memory.py) when the store has `remember`; `tools.allow` still decides whether the model sees it, as for any tool (see protocols card).
+- `memory.trusted` is a list of people, by a transport's id for them or by email; absent by default, and then nothing changes. With a list, only a person on it can have what they say kept at the top weight, or raised by being said again: Agent matches the speaker's id or the email in the message's label (task.label_email, memory/turns.py `on_list`), sets `Asking.top` for the `memory.remember` tool, has turn_rows write one `daedalus.trusted` row ahead of that person's line, and tells the filter lane the bundle has a list (`Lane(limited=True)`). Everybody else's words are kept as before, tied to them, at the middle weight at most. An empty list is a list with nobody on it. An older runtime ignores the key with a warning.
 - `memory.record_turns` (#192) is off by default and needs `memory.personal: techne`: on with any other store it is refused at load, since there is nothing to record into. On, Agent hands the store each completed turn (see protocols card).
 - `memory.recall_sources` (#265) is a list of entry-point names, default empty; TechneMemoryStore adds them to techne's `recall.allowed_sources` in memory on every config load and never writes the memory volume. Golden `tests/golden/diarist/` names `daffyne`.
 - A skill whose `requires:` the allowlist doesn't admit, or skills without `skills.load` allowed, warn at load (unmet_requirements); they don't fail.
