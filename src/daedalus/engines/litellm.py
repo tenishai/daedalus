@@ -17,6 +17,7 @@ import re
 from daedalus.engines.base import EngineTurn
 from daedalus.protocols import LLM, ToolCall
 from daedalus.task import ReasonCode, Task, TaskState
+from daedalus.tools.ask import ASK_TOOL, BLANK_QUESTION, question_of
 
 
 def _munge(name: str) -> str:
@@ -575,6 +576,14 @@ class LiteLLMEngine:
                     last_attempt = f"{canonical} -> {note[:200]}"
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": note})
                 continue
+            # ask.person is the end of the turn (#312): the task stops input-required
+            # with the question as its reply, and no call of this step runs. A call
+            # with no question is not an end: it is an error result for that call
+            # alone (below), and the step's other calls run as usual.
+            if any(resolve(call.name) == ASK_TOOL for call in tool_calls):
+                ended = await self._ask_person(turn, tool_calls, resolve)
+                if ended is not None:
+                    return ended
             # The same call with the same arguments, over and over, is a model stuck
             # in a loop (#100): each repeat costs a step and returns what it already
             # has. Count consecutive identical calls, across steps and within one.
@@ -603,6 +612,10 @@ class LiteLLMEngine:
                 emit("tool_call", name=canonical, arguments=call.arguments)
                 if name is None:
                     result = f"error: unknown or disallowed tool {call.name!r}"
+                elif name == ASK_TOOL:
+                    # Only a blank ask gets here (a real one ended the turn above). It
+                    # is traced like any call but runs nothing and passes no gate.
+                    result = BLANK_QUESTION
                 elif max_repeats and n == max_repeats:
                     emit("repeat_refused", name=canonical, count=n)
                     result = _REPEAT_REFUSAL.format(count=n)
@@ -619,7 +632,10 @@ class LiteLLMEngine:
                         result = _CUT_OFF
                 # How the call ended, from the code path (#268). Read before the
                 # repeat note: a str `+` drops it.
-                outcome = getattr(result, "outcome", None) if name is not None else "error"
+                outcome = (
+                    getattr(result, "outcome", None)
+                    if name is not None and name != ASK_TOOL else "error"
+                )
                 if outcome in ("ok", "empty"):
                     succeeded.add(call.id)  # tools.compact: only these cover a read
                 if max_repeats and 1 < n < max_repeats:
@@ -708,6 +724,29 @@ class LiteLLMEngine:
             if partial:
                 return task.reply(partial, state=TaskState.FAILED, reason=reason)
         return task.reply(stopped, state=TaskState.FAILED, reason=reason)
+
+    async def _ask_person(self, turn, tool_calls, resolve) -> Task | None:
+        """The turn's end, when a step called ask.person with a question: the task
+        ends input-required, reason 700. None when it had none to ask: the step then
+        goes on, the blank call answered with an error and the other calls run."""
+        for call in tool_calls:
+            if resolve(call.name) == ASK_TOOL:
+                question = question_of(call.arguments)
+                if question is not None:
+                    turn.emit("tool_call", name=ASK_TOOL, arguments=call.arguments)
+                    # The tool's description tells the model to call it alone; any
+                    # call beside it is not run, and the trace says which.
+                    skipped = [resolve(c.name) or c.name for c in tool_calls if c is not call]
+                    if skipped:
+                        turn.emit("ask_skipped_calls", names=skipped)
+                    await turn.checkpoints.drop(turn.task.id)
+                    turn.emit("input_required", question=question)
+                    return turn.task.reply(
+                        question,
+                        state=TaskState.INPUT_REQUIRED,
+                        reason=ReasonCode.HUMAN_INPUT_REQUIRED,
+                    )
+        return None
 
     async def _wrap_up(
         self, turn: EngineTurn, messages: list[dict], why: str, budget

@@ -121,7 +121,9 @@ _WAKE_NOTICES = {
         "You are answering in Slack. In a channel, only a message that @-mentions "
         "you reaches you: a reply in a thread that does not mention you is never "
         "delivered to you. If someone asks whether they must keep mentioning you, "
-        "the honest answer is yes, in channels. Direct messages reach you in full."
+        "the honest answer is yes, in channels. One exception: after you ask a "
+        "person a question with ask.person, their next reply in that thread "
+        "reaches you without a mention. Direct messages reach you in full."
     ),
     WAKE_THREAD: (
         "You are answering in Slack. In a thread you were @-mentioned in at the top, "
@@ -129,7 +131,9 @@ _WAKE_NOTICES = {
         "change that while the thread is in your journal (about a week); in an "
         "older thread a reply reaches you only if it @-mentions you, and that does "
         "not resume following it. Elsewhere in a channel only a message that "
-        "@-mentions you reaches you. Direct messages reach you in full."
+        "@-mentions you reaches you, except that after you ask a person a question "
+        "with ask.person, their next reply in that thread reaches you without a "
+        "mention. Direct messages reach you in full."
     ),
     WAKE_CHANNEL: (
         "You are answering in Slack and you receive every message in this channel, "
@@ -1930,7 +1934,9 @@ class SlackTransport:
         # included) stays in history forever and every later turn re-sends
         # it, failing identically each time (thread bricked).
         history_len = len(task.history)
-        task.history.append(
+        # A thread whose last turn ended as a question to a person (700) is out of
+        # input-required from here: the person's message is this turn's input.
+        task.resume_with(
             Message(
                 role="user",
                 text=text,
@@ -1941,7 +1947,6 @@ class SlackTransport:
                 sender_name=sender_name if sender_agent else None,
             )
         )
-        task.state = TaskState.SUBMITTED
 
         approver = getattr(handler, "approver", None)
         if isinstance(approver, SlackReactionApprover):
@@ -2011,7 +2016,11 @@ class SlackTransport:
         try:
             task = await handler.handle_task(task)
             self._remember_thread((channel, thread), task)
-            ok = task.state is TaskState.COMPLETED
+            # A question to a person (700) is the turn working, not failing.
+            ok = task.state is TaskState.COMPLETED or (
+                task.state is TaskState.INPUT_REQUIRED
+                and task.reason_code is ReasonCode.HUMAN_INPUT_REQUIRED
+            )
             reply = task.agent_text() or "(no reply)"
         except Exception as exc:
             del task.history[history_len:]
@@ -2116,16 +2125,17 @@ class SlackTransport:
 
     async def _find_thread(self, handler: Handler, channel: str, thread: str) -> Task:
         """The Task for a thread: the one in memory, else the one kept for it
-        (every completed turn, text only, with its senders; `_recall_thread`
-        says where), else a blank one. Whatever is found is remembered, so what
-        was kept is read at most once per thread per process (#305).
+        (every completed or input-required turn, text only, with its senders;
+        `_recall_thread` says where), else a blank one. Whatever is found is
+        remembered, so what was kept is read at most once per thread per
+        process (#305).
 
-        The journal is written by the handler at the end of each completed turn
-        (Agent._journal_conversation) under this same context id, on the memory
-        volume; a handler with no memory has no journal and a restart starts
-        every thread blank, as before. A turn that failed was never journaled
-        and is not read back -- the history that comes back is the history that
-        was answered."""
+        The journal is written by the handler at the end of each completed or
+        input-required turn (Agent._journal_conversation) under this same
+        context id, on the memory volume; a handler with no memory has no
+        journal and a restart starts every thread blank, as before. A turn that
+        failed was never journaled and is not read back -- the history that
+        comes back is the history that was answered."""
         key = (channel, thread)
         task = self._threads.get(key)
         if task is not None:
@@ -2280,6 +2290,30 @@ class SlackTransport:
         mentioned = _MENTION_ID.findall(event.get("text") or "")
         return self.user_id is not None and self.user_id in mentioned
 
+    def _answers_open_question(self, event: dict) -> bool:
+        """A reply to a question this agent asked in the thread (#312): the
+        thread's task ended its last turn input-required with reason 700, and
+        the reply is from the person whose message that turn answered. Only
+        that person, and only until the answer starts the next turn
+        (`Task.resume_with` takes the task out of input-required). The asking
+        turn may have started at the top of the thread or from a mention part
+        way down someone else's, so this reads the thread map, not `_owned`.
+        The map is process memory: after a restart the open question is not
+        known, and the reply needs a mention again, as before #312."""
+        root = event.get("thread_ts")
+        user = event.get("user")
+        if not root or not user:
+            return False
+        task = self._threads.get((event.get("channel"), root))
+        if (
+            task is None
+            or task.state is not TaskState.INPUT_REQUIRED
+            or task.reason_code is not ReasonCode.HUMAN_INPUT_REQUIRED
+        ):
+            return False
+        asked = next((m for m in reversed(task.history) if m.role == "user"), None)
+        return asked is not None and asked.sender_agent is None and asked.sender == user
+
     def _not_for_us_in_channel(self, event: dict) -> bool:
         """The wake rule for channels, enforced runtime-side. True = drop.
 
@@ -2301,6 +2335,10 @@ class SlackTransport:
           at the top (see `_owned`). A mention deep in someone else's thread
           is answered but adopts nothing.
         - `channel`: nothing is dropped here; every message is the agent's.
+
+        In `mention` and `thread` mode alike, a thread whose last turn asked a
+        person a question (ask.person: input-required, 700) takes that person's
+        next reply without a mention (`_answers_open_question`, #312).
         """
         if event.get("type") == "app_mention":
             return False
@@ -2309,6 +2347,8 @@ class SlackTransport:
         if self.wake == WAKE_CHANNEL:
             return False
         if self._addressed_to_us(event):
+            return False
+        if self._answers_open_question(event):
             return False
         if self.wake == WAKE_THREAD:
             root = event.get("thread_ts")

@@ -8,7 +8,7 @@ import select
 import sys
 
 from daedalus.protocols import Handler
-from daedalus.task import RECALL_KEY, Message, Task, TaskState
+from daedalus.task import RECALL_KEY, Message, Task
 
 
 def read_message(prompt: str, stream=None) -> str | None:
@@ -84,8 +84,7 @@ class CliTransport:
                 continue
             if line.lower() in {"exit", "quit"}:
                 return
-            task.history.append(Message(role="user", text=line))
-            task.state = TaskState.SUBMITTED
+            task.resume_with(Message(role="user", text=line))
             try:
                 task = await handler.handle_task(task)
             except Exception as exc:

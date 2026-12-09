@@ -224,7 +224,7 @@ systems interoperate without translation:
 
 | Code | Meaning | Caller should |
 |---|---|---|
-| 700 | human input required (reserved; nothing emits it today) | prompt the operator |
+| 700 | human input required (an agent that called `ask.person` ends its turn with it, #312) | prompt the operator |
 | 701 | policy violation (ceiling/gate refused) | don't retry; surface |
 | 702 | budget exhausted | surface; maybe re-fund |
 | 703 | tool blocked (a law hook or a locked enforcement refused the call) | don't retry; surface |
@@ -443,7 +443,11 @@ back. Persona constant, transport variable:
   it instead of guessing (it cannot see the app's event subscriptions, so the
   manifest has to match the mode). Followed threads live in memory: after a
   restart, a `thread`-mode agent answers an old thread only when mentioned,
-  and only a new thread started with a mention is followed again. DMs
+  and only a new thread started with a mention is followed again. In
+  `mention` and `thread` mode alike, a thread whose last turn ended with an
+  `ask.person` question (#312) takes the next reply from the person asked
+  without a mention, wherever in the thread the agent was asked; only that
+  person, only until they answer, and not across a restart. DMs
   keep full delivery in every mode, and
   subtypes/duplicates are still dropped, except the two Slack puts on a
   person's own message: `file_share` (it carries an upload) and
@@ -571,9 +575,12 @@ FastAPI stays at the edge: nothing below a transport imports it.
 3. **Escalation** (tier 3): a task the runtime can't finish (a deadline, a
    down tool provider, an engine error) ends `failed` with reason 704 in its
    metadata, and the transport carries it to a human: Slack replies with the
-   escalation, cabal reads the reason code. Nothing parks a task: no code sets
-   `input-required`, and nothing emits 700 today, so an answer arrives as a
-   new message on the task, not as a resumption.
+   escalation, cabal reads the reason code. Nothing parks a task on its own: the
+   one way a task ends `input-required` is an agent calling the reserved
+   `ask.person` tool (`tools.builtin.ask`, #312), which ends the turn with reason
+   700 and the question as the reply. The answer arrives as a new message on the
+   same task (a Slack thread reply, an a2a `taskId`), which runs a normal turn
+   with the history.
 
 **Approver routing is process-wide, by design.** The approver is an agent
 collaborator, not a transport property: when a Slack transport is serving

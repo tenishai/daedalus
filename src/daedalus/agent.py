@@ -737,6 +737,8 @@ class Agent:
         for key, config in spec.builtin.items():
             if key == "files":
                 from daedalus.tools.builtin import FilesToolProvider as group
+            elif key == "ask":
+                from daedalus.tools.ask import AskToolProvider as group
             elif key == "exec":
                 if self.bundle.spec.approvals.ceiling.exec is not True:
                     raise BundleError(
@@ -745,7 +747,9 @@ class Agent:
                     )
                 from daedalus.tools.exec import ExecToolProvider as group
             else:
-                raise BundleError(f"unknown builtin tool group {key!r} (available: files, exec)")
+                raise BundleError(
+                    f"unknown builtin tool group {key!r} (available: files, exec, ask)"
+                )
             try:
                 if workspace.uses_token(config.get("roots")):
                     parent = self._workspace_parent()
@@ -1109,7 +1113,9 @@ class Agent:
                     result.agent_text()
                     + "\n\n_(consulted: " + ", ".join(consulted) + ")_"
                 )
-        if result.state is TaskState.COMPLETED:
+        if result.state in (TaskState.COMPLETED, TaskState.INPUT_REQUIRED):
+            # A question put to a person is a turn of the conversation too: after a
+            # restart their answer must find it in the journal (#312).
             try:
                 error = await asyncio.to_thread(self._journal_conversation, result)
             except Exception as exc:  # belt and braces: journaling never fails the task

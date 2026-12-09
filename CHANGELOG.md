@@ -6,6 +6,34 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+### Added
+
+- **`ask.person`, a tool that ends the turn as a question to a person** (issue #312). Offer it
+  with `tools.builtin.ask: {}` and list `ask.person` in `tools.allow`. When an agent calls it
+  with a question, the task ends `input-required` with reason 700 and the question as its
+  reply; nothing runs after the call. On the litellm engine none of that step's other calls
+  run (the tool's description tells the model to call it alone, and the trace names the
+  skipped calls in an `ask_skipped_calls` event); on the Claude Code engine our loop closes
+  the SDK stream at the call and refuses the turn's other tool calls from then on. Closing
+  the stream has been tested against a scripted SDK only, not the real one. A call with no
+  question ends nothing, on either engine: it is traced as an error call that runs nothing
+  and passes no gate, the model is told, and the step's other calls run as usual.
+  The tool posts nothing itself: the transport delivers the reply as it delivers any other.
+  Slack answers in the thread and copies 700 to the escalation route. The person's next
+  message in the thread, an answer on the same a2a `taskId`, or the next line at the CLI
+  prompt continues the task with its history.
+  On Slack the answer gets in whatever the wake mode: a thread whose last turn asked a
+  question takes the next reply from the person asked without a mention, in `mention` mode
+  and when the agent was asked part way down someone else's thread. Only that person, only
+  until the answer arrives, and only while the process runs: after a restart the reply needs
+  a mention again.
+  A continuation now drops the last turn's reason code, so a thread no longer carries a
+  stale 700 (or 704) into its next turn; Slack marks a question with the check mark, not
+  the cross; and an `input-required` conversation is journaled like a completed one, so a
+  Slack answer finds the question after a restart. A colleague's task does not get the tool.
+  An unanswered question is evictable from the a2a task store like a finished task, oldest
+  first past `max_tasks`; a later answer on its `taskId` then answers like an unknown id.
+
 ## [0.14.0] — 2026-12-08
 
 ### Upgrading

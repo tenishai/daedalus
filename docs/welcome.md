@@ -113,6 +113,11 @@ Built-in groups, under `tools.builtin`, stack beside the provider:
   `commands` allowlist, a timeout and capped output. Loads only with
   `approvals.ceiling.exec: true`. Cost: the command runs as the agent's user and network
   egress is not controlled, so it is not a sandbox for untrusted code.
+- **`ask`**: `ask.person`, which ends the turn as a question to a person: the task ends
+  `input-required` (reason 700) with the question as its reply, and the person's answer
+  continues it. In a Slack channel that answer needs no mention, whatever the wake mode.
+  Offer it with `tools.builtin.ask: {}` and list `ask.person` in `tools.allow`.
+  Not offered for a colleague's task.
 
 Sidecar blocks also stack beside the provider when configured: `github` and `jira` (room
 brokers), `cloudtrail` (needs the `aws` extra), `slack_read`, and `liminal.url` when
@@ -358,7 +363,7 @@ Both timeouts must be positive; a bundle can raise them, not turn them off.
 
 | Extra | Enables | Reach for it when |
 |---|---|---|
-| (none) | create, chat, run, cli transport, litellm engine, files and exec built-ins | Always: the base. |
+| (none) | create, chat, run, cli transport, litellm engine, the files, exec and ask built-ins | Always: the base. |
 | `mcp` | `tools.provider: mcp` | You use stdio MCP servers. |
 | `claude-code` | `--engine claude-code` (claude-agent-sdk) | Claude Code should run the agent. |
 | `bridge` | the loopback MCP bridge, `engines/bridge.py` (mcp>=2.2, uvicorn) | You build an engine that runs its own loop; no shipped engine uses it. |

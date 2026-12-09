@@ -221,9 +221,13 @@ async def sse_stream(events: EventBus, content: bool = False):
         events.unsubscribe(queue)
 
 
-#: Tasks one a2a app keeps in memory (#202); only finished ones are evicted.
+#: Tasks one a2a app keeps in memory (#202); only ones nothing is working on are
+#: evicted: finished, or waiting on a person's answer (#312).
 MAX_STORED_TASKS = 1000
 _FINISHED = frozenset({TaskState.COMPLETED, TaskState.FAILED, TaskState.CANCELED})
+#: A task asking a person (`ask.person`) is not running, so it is evictable too; an
+#: unanswered question must not stay in memory for the life of the process.
+_EVICTABLE = _FINISHED | {TaskState.INPUT_REQUIRED}
 
 
 def build_a2a_app(
@@ -313,14 +317,18 @@ def build_a2a_app(
     def store(task: Task) -> None:
         """tasks[task.id] = task, most recent last, then evict (#202). Call under
         lock. A busy agent used to keep every task it ever ran until the pod
-        was OOM-killed; finished tasks are dropped oldest first past max_tasks,
-        and a dropped id answers like an unknown one."""
+        was OOM-killed; finished tasks and tasks waiting for a person's answer
+        (input-required, #312) are dropped oldest first past max_tasks, a running
+        one never. A dropped id answers like an unknown one, so a late answer to
+        an evicted question on its taskId is refused; sent without it, it starts
+        a new task with no history. (The journal brings a conversation back only
+        on Slack, where the thread names it; a2a reads nothing back.)"""
         tasks[task.id] = task
         tasks.move_to_end(task.id)
         excess = len(tasks) - max_tasks
         if excess <= 0:
             return
-        for old_id in [i for i, t in tasks.items() if t.state in _FINISHED][:excess]:
+        for old_id in [i for i, t in tasks.items() if t.state in _EVICTABLE][:excess]:
             del tasks[old_id]
             owners.pop(old_id, None)
 
@@ -404,8 +412,7 @@ def build_a2a_app(
                 task = visible(task_id, claims)
                 if task is None:
                     raise ParamsError(f"unknown taskId {task_id!r}")
-                task.history.append(Message(role="user", text=text))
-                task.state = TaskState.SUBMITTED
+                task.resume_with(Message(role="user", text=text))
                 stamp_verified_sub(task, claims)
             else:
                 task = Task.from_text(text, context_id=message.get("contextId"))

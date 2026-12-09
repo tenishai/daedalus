@@ -45,8 +45,18 @@ from daedalus.engines.base import EngineTurn
 from daedalus.engines.litellm import _munge
 from daedalus.llm import SPEND_LIMIT_REPLY, is_spend_refusal
 from daedalus.task import ReasonCode, Task, TaskState
+from daedalus.tools.ask import ASK_TOOL, BLANK_QUESTION, question_of
 
 SERVER = "daedalus"
+
+_ENDING = "[Not run: this turn is ending, because ask.person was called.]"
+
+
+class _Ending:
+    """Set once Claude Code has called ask.person with a question (#312): the turn is
+    over, so nothing of ours or Claude Code's may start, and the loop stops reading."""
+
+    question: str | None = None
 
 
 def _text_of(content) -> str:
@@ -78,8 +88,11 @@ class ClaudeCodeEngine:
         self.spec = spec
         self._query = query  # tests pass a fake; None = claude_agent_sdk.query
 
-    def _our_tools(self, turn: EngineTurn, sdk) -> tuple[list, dict[str, str]]:
+    def _our_tools(
+        self, turn: EngineTurn, sdk, ending: _Ending | None = None
+    ) -> tuple[list, dict[str, str]]:
         """SDK tools for the turn's allowlisted tools, and model-safe -> canonical."""
+        ending = ending or _Ending()
         canonical: dict[str, str] = {}
         tools = []
         for spec in turn.tools:
@@ -94,6 +107,20 @@ class ClaudeCodeEngine:
             name = spec["name"]
 
             async def handler(arguments, name=name):
+                if ending.question is not None:
+                    return {"content": [{"type": "text", "text": _ENDING}]}
+                if name == ASK_TOOL:
+                    # The loop in run() ends the turn on seeing a call with a question,
+                    # before the SDK runs it. One that gets here has none (or the SDK
+                    # ran it first). A blank one is traced like any call, as an error,
+                    # but runs nothing and passes no gate, as in the litellm engine.
+                    blank = question_of(arguments) is None
+                    if blank:
+                        turn.emit("tool_call", name=name, arguments=arguments)
+                        turn.emit("tool_result", name=name, content=BLANK_QUESTION,
+                                  outcome="error")
+                    return {"content": [{"type": "text",
+                                         "text": BLANK_QUESTION if blank else _ENDING}]}
                 turn.emit("tool_call", name=name, arguments=arguments)
                 result = await turn.call_tool(name, arguments)
                 outcome = getattr(result, "outcome", None)  # #268
@@ -105,10 +132,12 @@ class ClaudeCodeEngine:
             tools.append(sdk.tool(safe, spec.get("description", ""), schema)(handler))
         return tools, canonical
 
-    def _can_use_tool(self, turn: EngineTurn, sdk, ours: set[str]):
+    def _can_use_tool(self, turn: EngineTurn, sdk, ours: set[str], ending: _Ending):
         prefix = f"mcp__{SERVER}__"
 
         async def can_use_tool(tool_name, tool_input, context):
+            if ending.question is not None:  # ask.person ended the turn: start nothing
+                return sdk.PermissionResultDeny(message=_ENDING, interrupt=True)
             if tool_name.startswith(prefix) and tool_name[len(prefix):] in ours:
                 return sdk.PermissionResultAllow(updated_input=tool_input)  # gated on call
             # Gates and the trace both name a built-in claude.<Tool> (claude.Bash), so a
@@ -140,8 +169,9 @@ class ClaudeCodeEngine:
         )
         return [b for b in builtins if b not in withheld], system + note
 
-    def options(self, turn: EngineTurn, sdk, system: str):
-        tools, canonical = self._our_tools(turn, sdk)
+    def options(self, turn: EngineTurn, sdk, system: str, ending: _Ending | None = None):
+        ending = ending or _Ending()
+        tools, canonical = self._our_tools(turn, sdk, ending)
         builtins, system = self._builtins(turn, system)
         server = sdk.create_sdk_mcp_server(name=SERVER, tools=tools)
         env = {"DAEDALUS_ENGINE_CHILD": "1"}
@@ -169,7 +199,7 @@ class ClaudeCodeEngine:
         if turn.approve is None:
             kwargs["extra_args"] = {"permission-prompts": "none"}
         else:
-            kwargs["can_use_tool"] = self._can_use_tool(turn, sdk, set(canonical))
+            kwargs["can_use_tool"] = self._can_use_tool(turn, sdk, set(canonical), ending)
         return sdk.ClaudeAgentOptions(**kwargs)
 
     async def run(self, turn: EngineTurn) -> Task:
@@ -184,21 +214,37 @@ class ClaudeCodeEngine:
                 reason=ReasonCode.ESCALATION,
             )
         system, prompt = _split(turn.messages)
+        ending = _Ending()
         try:
-            options = self.options(turn, sdk, system)
+            options = self.options(turn, sdk, system, ending)
         except ValueError as exc:
             return task.reply(str(exc), state=TaskState.FAILED, reason=ReasonCode.ESCALATION)
         query = self._query or sdk.query
+        # The model-facing name of ask.person, when the bundle offers it this turn.
+        canonical_ask = (
+            f"mcp__{SERVER}__{_munge(ASK_TOOL)}"
+            if any(t["name"] == ASK_TOOL for t in turn.tools) else None
+        )
         result = None
+        stream = None
         try:
             with warnings.catch_warnings():
                 # The SDK warns that our own tools are pre-approved before can_use_tool.
                 # That is the design: EngineTurn.call_tool gates them on the call.
                 warnings.simplefilter("ignore", sdk.CanUseToolShadowedWarning)
-                async for message in query(prompt=prompt, options=options):
+                stream = query(prompt=prompt, options=options)
+                async for message in stream:
                     if isinstance(message, sdk.SystemMessage) and message.subtype == "init":
                         turn.emit("engine_started", engine=self.name)
                     elif isinstance(message, sdk.AssistantMessage):
+                        # ask.person ends the turn (#312). Seen here, in the message
+                        # that carries the call, so it is set before the SDK or Claude
+                        # Code runs anything that message asked for.
+                        asked = self._ask_in(message, sdk, canonical_ask)
+                        if asked is not None:
+                            ending.question = asked
+                            turn.emit("tool_call", name=ASK_TOOL, arguments={"question": asked})
+                            break
                         for block in message.content:
                             if isinstance(block, sdk.ThinkingBlock) and block.thinking:
                                 turn.emit("reasoning", text=block.thinking)
@@ -222,7 +268,40 @@ class ClaudeCodeEngine:
         except sdk.ClaudeSDKError as exc:
             return task.reply(f"The Claude Code engine failed: {exc}",
                               state=TaskState.FAILED, reason=ReasonCode.ESCALATION)
+        if ending.question is not None:
+            await self._close(stream)
+            turn.emit("input_required", question=ending.question)
+            return task.reply(
+                ending.question,
+                state=TaskState.INPUT_REQUIRED,
+                reason=ReasonCode.HUMAN_INPUT_REQUIRED,
+            )
         return self._reply(task, turn, result)
+
+    @staticmethod
+    def _ask_in(message, sdk, canonical_ask: str | None) -> str | None:
+        """The question, when this assistant message calls ask.person with one."""
+        if canonical_ask is None:
+            return None
+        for block in message.content:
+            if isinstance(block, sdk.ToolUseBlock) and block.name == canonical_ask:
+                question = question_of(block.input)
+                if question is not None:
+                    return question
+        return None
+
+    @staticmethod
+    async def _close(stream) -> None:
+        """Close the SDK's stream, which is meant to stop the Claude Code process behind it
+        (not shown against the real SDK; see the PR's known gaps). A
+        failure to close is not the turn's failure: the question is already the reply."""
+        close = getattr(stream, "aclose", None)
+        if close is None:
+            return
+        try:
+            await close()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _reply(self, task: Task, turn: EngineTurn, result) -> Task:
         if result is None:

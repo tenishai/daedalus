@@ -176,6 +176,17 @@ class Task(BaseModel):
             self.metadata[CABAL_REASON_KEY] = int(reason)
         return self
 
+    def resume_with(self, message: Message) -> None:
+        """A new user turn on a task that already ran: the continuation of a
+        conversation (a Slack thread, an a2a taskId). The task goes back to
+        submitted with the turn appended, and the last turn's reason code is
+        dropped: it said why that turn stopped (a question to a person, 700), and
+        left in place it would be read as the reason this turn stopped too (#312)."""
+        self.history.append(message)
+        self.state = TaskState.SUBMITTED
+        self.metadata.pop(REASON_KEY, None)
+        self.metadata.pop(CABAL_REASON_KEY, None)
+
     @property
     def reason_code(self) -> ReasonCode | None:
         raw = self.metadata.get(REASON_KEY, self.metadata.get(CABAL_REASON_KEY))

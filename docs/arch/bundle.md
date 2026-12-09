@@ -1,8 +1,8 @@
 ---
 card: arch-card:daedalus-bundle
-updated: 2026-12-08
-anchor: src/daedalus/bundle.py sha=0259aab19a48ddf84295999e15ad8fcfe5e2c4e2
-anchor: docs/bundle.schema.json sha=cf9b15cde270fb6fc2109a4065b316a71a50b804
+updated: 2026-12-09
+anchor: src/daedalus/bundle.py sha=49bfeafadd3c1eb45bc643d30f6b98efbdb01125
+anchor: docs/bundle.schema.json sha=342eaa071baab115b2a1eaeed6106b28bfa0ec42
 ---
 # bundle — agent.yaml schema and the bundle directory
 
@@ -26,7 +26,7 @@ INVARIANTS:
 - A skill whose `requires:` the allowlist doesn't admit, or skills without `skills.load` allowed, warn at load (unmet_requirements); they don't fail.
 - Slack transport: `channel` key present but empty → BundleError (a typo must not open the widest reach); key omitted → every invited channel. All slack blocks fold into ONE SlackTransport (Socket Mode delivers each event to one connection).
 - model.id as a tier (#127, #129) resolves at Agent construction from the deployment's tiers file ($DAEDALUS_TIERS, tiers.py): the entry fills model.id, the endpoint fields, max_tokens/thinking/request_timeout/sampling/sampling_by_thinking, context_tokens/max_repeats and the claude-code model, never overriding a value the bundle set (model_fields_set decides; model.thinking None = silent); no tiers file → BundleError. tiers.py imports ThinkingSpec and SamplingSpec from bundle.py, never the reverse; a claude-code tier entry may not carry sampling. The old model.tier/min_tier keys are refused with a pointer to model.id.
-- tools.builtin groups are `files` and `exec`; exec loads only with approvals.ceiling.exec: true (agent.py), anything else is a BundleError. The field stays an untyped dict (agent.py passes each block as provider kwargs); its schema `description` is where an author sees the refused files roots (tools/builtin.py _refused_root, #199). request_timeout, salvage_text_calls and task_timeout carry descriptions too.
+- tools.builtin groups are `files`, `exec` and `ask` (`ask: {}`, tools/ask.py: `ask.person(question)`, the reserved end-of-turn tool, #312; list it in tools.allow); exec loads only with approvals.ceiling.exec: true (agent.py), anything else is a BundleError. The field stays an untyped dict (agent.py passes each block as provider kwargs); its schema `description` is where an author sees the refused files roots (tools/builtin.py _refused_root, #199). request_timeout, salvage_text_calls and task_timeout carry descriptions too.
 - Per-task workspaces (#247): `tools.workspace.parent` plus a builtin root written as the literal `{workspace}` or `{workspace}/sub` (not a ${VAR}: filled per task, never at load). Task metadata `daedalus_workspace` names ONE folder under the parent (regex `[A-Za-z0-9][A-Za-z0-9._-]*`, resolved after symlinks, must exist); anything else fails the task 701 before any tool is listed (agent.py _run_engine). The token without a parent, a parent that isn't a directory (checked at load whenever it is set, since the Claude Code engine runs in the workspace), or a sub-root with `..` fail at load; a parent gone after load fails the task 701. tools/workspace.py holds the resolver and WorkspaceToolProvider, which builds the real files/exec provider per workspace from a contextvar (cached, 32 entries).
 - `tools.bind` (#247): {tool: {argument: dotted.metadata.path}}. Agent._run_engine_turn hides bound arguments from the listing the engine gets and overwrites them on every call, before the gates; a missing or empty value fails the call, never falls back to the model's value. A bind key matching no offered tool emits `bind_unmatched` per turn.
 - tools.on_truncated: reply|fail|continue, default reply (litellm engine); only for a max_tokens-cut reply with no tool call.
