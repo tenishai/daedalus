@@ -6,6 +6,8 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+## [0.15.0] — 2026-12-09
+
 ### Added
 
 - **`ask.person`, a tool that ends the turn as a question to a person** (issue #312). Offer it
