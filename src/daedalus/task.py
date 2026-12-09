@@ -5,6 +5,7 @@ Phase 1 carries text-only messages; A2A Parts arrive with the a2a transport.
 
 from __future__ import annotations
 
+import re
 import uuid
 from enum import IntEnum, StrEnum
 from typing import Literal
@@ -25,8 +26,9 @@ VERIFIED_SUB_KEY = "_verified_sub"
 # Absent, blank or not a string, recall uses the prompt text.
 RECALL_KEY = "daedalus_recall"
 # Set by a transport that answers in this conversation without being asked each
-# time (Slack: a thread the agent was @-mentioned in at the top). The journal
-# records it with the conversation and hands it back after a restart.
+# time (Slack: a thread the agent was @-mentioned in at the top). The journal,
+# and a store that records turns (#310), keep it with the conversation and hand
+# it back after a restart.
 FOLLOWED_KEY = "daedalus_followed"
 
 
@@ -64,6 +66,20 @@ class ImagePart(BaseModel):
     media_type: str
 
 
+# The email in a `Message.sender_label`. A label is `Name <email>, in #channel`
+# and a name is cleaned of angle brackets before it goes in
+# (transports.slack.sender_label), so the first pair that holds an address is
+# the one the transport or the agent wrote.
+_LABEL_EMAIL = re.compile(r"<([^\s<>()@]+@[^\s<>()@]+\.[^\s<>()@]+)>")
+
+
+def label_email(label: str | None) -> str | None:
+    """The email a sender label names, or None: a label with no address (the
+    Slack app cannot read emails), or no label at all."""
+    found = _LABEL_EMAIL.search(label or "")
+    return found.group(1) if found else None
+
+
 class Message(BaseModel):
     role: Literal["user", "agent"]
     text: str
@@ -84,6 +100,13 @@ class Message(BaseModel):
     # (agent._label_room_sender, believed only under the room's verified sub);
     # task_from_a2a never sets it, so nothing else on the wire can claim a sender.
     sender_label: str | None = None
+    # A program that sent a turn, when the transport knows it was one: a stable
+    # id that says what kind it is (`app:<the app's id>` for another Slack app),
+    # and the name the transport shows for it. Memory files the turn under the
+    # id, so a program's words are never kept as a person's. Set by a transport
+    # only; task_from_a2a never sets either.
+    sender_agent: str | None = None
+    sender_name: str | None = None
 
 
 class Task(BaseModel):

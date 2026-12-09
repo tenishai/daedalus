@@ -49,6 +49,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Iterable
 
+from daedalus.memory.people import APP, is_agent
 from daedalus.protocols import DenyAll, Handler
 from daedalus.task import FOLLOWED_KEY, ImagePart, Message, ReasonCode, Task, TaskState
 
@@ -1331,6 +1332,12 @@ class SlackTransport:
             )
         from daedalus.memory.journal import RETENTION_DAYS
 
+        if getattr(getattr(handler, "memory", None), "conversation", None) is not None:
+            return (
+                "(slack threads continue across a restart: read back on their next "
+                "reply from the memory store when it records turns, else from the "
+                f"journal for {RETENTION_DAYS} days)"
+            )
         return (
             f"(slack threads continue across a restart: read back from the journal "
             f"on their next reply, for {RETENTION_DAYS} days)"
@@ -1730,6 +1737,9 @@ class SlackTransport:
             self._bot_turns.pop((channel, thread), None)
         sender = event.get("user")
         sender = sender if isinstance(sender, str) and sender else None
+        # A program's turn carries the app's own id, so memory never files its
+        # words under a person (Message.sender_agent).
+        app = event.get("app_id") or event.get("bot_id") or sender
         await self._turn(
             handler,
             channel=channel,
@@ -1750,6 +1760,8 @@ class SlackTransport:
             ),
             adopt=thread == ts and self._addressed_to_us(event),
             person=not from_bot,
+            sender_agent=f"{APP}{app or 'unknown'}" if from_bot else None,
+            sender_name=_app_name(event) if from_bot else None,
         )
 
     async def _handle_reaction(self, event: dict, handler: Handler) -> None:
@@ -1797,6 +1809,7 @@ class SlackTransport:
         thread = message.get("thread_ts") or ts
         program, shown, _email = await self._who(reactor)
         asked_by: str | None = None
+        app_name: str | None = None
         if program is False:
             now = time.monotonic()
             recent = [t for t in self._reaction_window if now - t < _BOT_WINDOW_SECONDS]
@@ -1826,6 +1839,7 @@ class SlackTransport:
                 await self._api.react(channel, ts, _BOT_LIMIT_REACTION)
                 return
             label = shown.strip() or reactor
+            app_name = label
             who = f"The Slack app {label}, not a person,"
             if self.bot_mentions == BOTS_KNOWLEDGE:
                 asked_by = label
@@ -1852,6 +1866,8 @@ class SlackTransport:
             adopt=thread == ts,
             empty="(the message has no text)",
             person=program is False,
+            sender_agent=None if program is False else f"{APP}{reactor}",
+            sender_name=app_name,
         )
 
     async def _turn(
@@ -1869,13 +1885,17 @@ class SlackTransport:
         adopt: bool,
         empty: str = "(image)",
         person: bool = False,
+        sender_agent: str | None = None,
+        sender_name: str | None = None,
     ) -> None:
         """One admitted ask, from its first reaction to the reply: `ts` is the
         message the marks go on, `thread` where the answer lands. `preface` is
         put above the words when they are not simply a person's message to the
         agent; `asked_by` names a program whose ask runs knowledge-only;
         `person` says `sender` is a person, whose label the turn carries for
-        the model (a program's turn has none)."""
+        the model (a program's turn has none). `sender_agent` and
+        `sender_name` are a program's own id and the name Slack shows for it
+        (Message.sender_agent)."""
         # React immediately -- before any (possibly slow, sequential) image
         # downloads below -- so the sender sees SOMETHING within
         # milliseconds instead of after every attachment finishes fetching
@@ -1919,6 +1939,8 @@ class SlackTransport:
                 images=images or None,
                 sender=sender,
                 sender_label=label,
+                sender_agent=sender_agent,
+                sender_name=sender_name if sender_agent else None,
             )
         )
 
@@ -2098,10 +2120,11 @@ class SlackTransport:
             self._owned.popitem(last=False)
 
     async def _find_thread(self, handler: Handler, channel: str, thread: str) -> Task:
-        """The Task for a thread: the one in memory, else the one the journal
-        holds for it (every completed or input-required turn, text only, with its senders), else
-        a blank one. Whatever is found is remembered, so the journal is read at
-        most once per thread per process (#305).
+        """The Task for a thread: the one in memory, else the one kept for it
+        (every completed or input-required turn, text only, with its senders;
+        `_recall_thread` says where), else a blank one. Whatever is found is
+        remembered, so what was kept is read at most once per thread per
+        process (#305).
 
         The journal is written by the handler at the end of each completed or
         input-required turn (Agent._journal_conversation) under this same
@@ -2121,12 +2144,19 @@ class SlackTransport:
             for entry in found["history"]:
                 if not isinstance(entry, dict) or entry.get("role") not in {"user", "agent"}:
                     continue
+                sender, program = entry.get("sender"), entry.get("sender_agent")
+                if isinstance(sender, str) and is_agent(sender):
+                    # The store's copy names a program by its own id.
+                    sender, program = None, sender
+                program = program if isinstance(program, str) and program else None
                 message = Message(
                     role=entry["role"],
                     text=str(entry.get("text") or ""),
-                    sender=entry.get("sender"),
+                    sender=sender,
+                    sender_agent=program,
+                    sender_name=entry.get("sender_name") if program else None,
                 )
-                if message.role == "user" and message.sender:
+                if message.role == "user" and message.sender and not program:
                     # The label is not journaled (it is for the model's eyes only,
                     # the id is the record); it is looked up again, cached per
                     # person like any live turn's.
@@ -2138,17 +2168,51 @@ class SlackTransport:
                 task.metadata[FOLLOWED_KEY] = True
                 self._follow(key)
             logger.info(
-                "slack: thread %s/%s read back from the journal (%d turns, %s)",
-                channel, thread, len(task.history),
+                "slack: thread %s/%s read back from the %s (%d turns, %s)",
+                channel, thread, found.get("source", "journal"), len(task.history),
                 "followed" if found["followed"] else "not followed",
             )
         self._remember_thread(key, task)
         return task
 
     async def _recall_thread(self, handler: Handler, context_id: str) -> dict | None:
-        """The journal's row for a conversation, off the event loop; None when
-        the handler has no journal or the read fails (a journal problem must not
-        stop an answer, the same contract as the write side)."""
+        """What was kept of a conversation, with "source" naming where it came
+        from; None when nothing was kept or the reads fail (a memory problem
+        must not stop an answer, the same contract as the write side).
+
+        Two places may hold it. A store that records turns (the handler's
+        memory with `conversation`, #310) keeps a thread for as long as it keeps
+        anything; the journal keeps it for RETENTION_DAYS. The store's copy is
+        used when it holds at least as many messages as the journal's, so a
+        thread that began before the store recorded turns still comes back
+        whole from the journal while the journal has it. A thread either copy
+        says was followed is followed."""
+        kept = await self._kept_thread(handler, context_id)
+        journaled = await self._journaled_thread(handler, context_id)
+        if kept is None and journaled is None:
+            return None
+        from_store = journaled is None or (
+            kept is not None and len(kept["history"]) >= len(journaled["history"])
+        )
+        found = dict(kept if from_store else journaled)
+        found["source"] = "memory store" if from_store else "journal"
+        found["followed"] = any(copy and copy.get("followed") for copy in (kept, journaled))
+        return found
+
+    async def _kept_thread(self, handler: Handler, context_id: str) -> dict | None:
+        read = getattr(getattr(handler, "memory", None), "conversation", None)
+        if read is None:
+            return None
+        try:
+            found = await read(context_id)
+        except Exception as exc:  # noqa: BLE001 -- best effort, like the write
+            logger.warning("slack: could not read %s back from the store (%s)", context_id, exc)
+            return None
+        if not isinstance(found, dict) or not isinstance(found.get("history"), list):
+            return None
+        return found
+
+    async def _journaled_thread(self, handler: Handler, context_id: str) -> dict | None:
         db_path = _journal_db(handler)
         if db_path is None:
             return None

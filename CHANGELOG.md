@@ -6,6 +6,81 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-12-08
+
+### Upgrading
+
+- **The lines an agent reads about who said what are worded differently.** A kept line
+  names the person beside their id when the agent knows the name, and the block about
+  the person speaking names them the same way. Nothing needs changing in a bundle. A
+  test that pins the prompt text will need the new wording.
+
+### Added
+
+- **An agent knows a person by name, and as one person across the ids it meets them
+  under** (tenishai/daedalus#332). A chat member id and an email are tied together the first time a transport
+  gives both, so what a person said in one place comes back to them in another. Rows
+  kept before this are covered without a migration. With no name to go on the agent
+  uses the id, as before.
+- **Memory tells people and programs apart** (tenishai/daedalus#332). What another agent or an app says is
+  recorded under an id that marks it as a program's (`agent:<name>`, `app:<id>`). A
+  program can ask for a thing to be kept, and it is kept under its own id at the
+  middle weight; nothing is kept from a program in passing, and a program is never on
+  `memory.trusted`. `memory.remember` is now offered while the agent answers a
+  colleague; `memory.lookup` is still not.
+- **Two build args trim the runtime image for agents that don't need everything.**
+  `--build-arg DAEDALUS_EXTRAS=a2a,slack,aws` leaves out the `claude-code` extra (about
+  410 MB, mostly the SDK's bundled CLI); a bundle that asks for `--engine claude-code` on
+  such an image gets a failed task naming the missing extra. `--build-arg VERTEX=` leaves
+  out `google-cloud-aiplatform` (about 200 MB) for images that never route to Vertex.
+  The defaults keep all four extras and Vertex, so published images don't change.
+
+### Changed
+
+- **A kept line is found by meaning as soon as it is saved**, not only after the next
+  start. Upkeep reports the rows it filled in as `vectors`.
+- **The upkeep pass never raises a line's weight.** A line it settles keeps the weight
+  and the names it had.
+
+### Fixed
+
+- **The runtime image is about 25% smaller (2.85 GB → 2.15 GB unpacked on amd64, same
+  packages inside).** The Dockerfile copied the build stage's wheels into their own layer
+  and removed them in a later one, so every pull still moved all of them; the wheels are
+  now bind-mounted from the build stage for the one `pip install` and never become a layer.
+  litestream's tarball likewise rode along beside the binary it had been unpacked into; it
+  is now fetched and unpacked in the build stage and only the binary is copied over (the
+  `litestream version` build proof stays). With both new build args empty the image is
+  1.24 GB.
+
+## [0.13.0] — 2026-12-08
+
+### Upgrading
+
+- **What an agent reads from its memory is worded differently.** Each line now ends with who
+  said it or with `(your own note)`, and the text that introduces the kept lines and the
+  recalled lines says they are what people said, with the persona and the owners' rules
+  first. Nothing needs changing in a bundle. A test that pins the prompt text will need
+  the new wording.
+
+### Added
+
+- **`memory.trusted`: a bundle names whose words the agent keeps in mind in every
+  conversation** (tenishai/daedalus#328). A list of people, by email or by a transport's id
+  for them. Absent by default, and then nothing changes. With a list, only those people's
+  "remember that ..." is kept at the top weight, and only one of them saying a thing again
+  raises it. What everyone else says is still kept and still carries who said it, so the
+  agent can pick a conversation back up with them. An older runtime ignores the key with a
+  warning, so a bundle can carry it before its runtime reads it.
+
+### Changed
+
+- **Every remembered line says where it came from** (tenishai/daedalus#328): the person who
+  said it, or that it is the agent's own conclusion. A line the agent was taught or has
+  confirmed carries neither mark and reads as known.
+
+## [0.12.0] — 2026-12-07
+
 ### Upgrading
 
 - **The litellm engine no longer runs the tool calls of a reply cut off by `max_tokens`.**
@@ -34,6 +109,173 @@ Issue and pull request numbers all refer to this repository, written in full.
   question after a restart. A colleague's task does not get the tool. An unanswered question is evictable from the a2a
   task store like a finished task, oldest first past `max_tasks`; a later answer on its
   `taskId` then answers like an unknown id.
+- **`memory.filter`: the agent keeps what is worth keeping from its
+  conversations, by itself** (issue #316, part 2). With `memory.personal: techne`,
+  `memory.record_turns: true` and `memory.filter: true`, a background lane reads
+  each recorded conversation after the reply is sent and asks a model one
+  question: what in these lines is worth keeping, and how much does it weigh.
+  Each thing kept is one row at `high`, `medium` or `low`, tagged with the person
+  who said it. Anyone who talks to the agent can be kept from. Nothing a person
+  said is thrown away for being small talk: it is kept at `low`, where
+  `memory.weighted` shows it only to the person who said it. A thing said again
+  goes one step up and never becomes a second row. What the agent worked out
+  from what people told it is kept at `medium`, marked as its own, with the
+  people it came from. Text that reads as a credential is refused. One thing
+  can be taken out of memory, and only one: a row the `memory.remember` tool
+  saved during the lines being read, when the model says it holds a secret,
+  whatever word the person used for it (a password, a code phrase, a lock
+  combination, a door code). The model is the judge of that; code holds to
+  which row may go: no older row, no row the lane kept by itself, no row of
+  another conversation. The row is deleted with its earlier revisions, and
+  the lines recorded in that pass (what the person said, the tool call, the
+  reply) are blanked to a redaction marker, with the thread text techne made
+  of them rebuilt, so neither a thread read back nor `memory.lookup` shows
+  the secret again. Lines an earlier pass already read are not changed. It
+  is not a scrub of the database file. The reply never waits for the lane:
+  one conversation is read at a time, at once after a turn in which
+  `memory.remember` saved, else once it has grown by 6 lines and a minute
+  has passed, and once more after 20 seconds of quiet. A turn with nothing
+  in it (a greeting, thanks) costs no model call.
+  One agent asks at most 300 questions and keeps at most 200 rows a day; past
+  that, lines wait in the store, and the ceiling is logged once. A restart
+  loses nothing: how far a conversation was read is in the store. With
+  `memory.remember` also on, the tool still saves at once, so the person hears
+  it is kept in the same turn, and the lane then settles what that row weighs.
+  `memory.filter_model` names a model for the lane on the agent's own endpoint
+  and key; absent, the agent's model is used with thinking off. Trace events
+  `filter_read` (lines, kept, retired, tokens), `filter_error` and
+  `filter_ceiling`. A colleague's ask is not read.
+- **`memory.upkeep`: memory is looked after on a timer inside the runtime**
+  (issue #315, item 6). With `memory.personal: techne` and `memory.upkeep: true`,
+  the agent runs one upkeep pass every `memory.upkeep_minutes` (60 by default,
+  5 to 1440), first two minutes after it starts. There is no extra process to
+  deploy, and a one-shot `daedalus run` never starts it. A pass calls no model
+  and deletes nothing that was kept. It does four things in the store, each
+  bounded to 20 items a pass: a conversation nobody has spoken in for 6 hours
+  gets techne's closing pass, so its threads are finished without anyone
+  ending it (a later turn in it is recorded as before); rows kept by
+  `memory.remember` or the filter that say the same words, after case, spacing
+  and closing punctuation, and are over a day old become one row that carries
+  every speaker and the heaviest weight, with the old rows kept behind it as
+  earlier revisions; a row that a search or `memory.lookup` found since the
+  last pass is confirmed again, so a fact in use does not fade with age; and a
+  retire proposal from techne's conflict check that has waited a day with no
+  reviewer is accepted when it is the plain case, a person's newer statement
+  replacing an older row kept from a conversation at the same weight or lower.
+  Any other proposal stays pending for a person. Rewordings of one statement
+  are not merged: that needs a model, and the filter already does it as lines
+  are read.
+  With `memory.filter` on, the pass also hands the lane up to 5 recorded
+  conversations it has not read. That is what picks up lines recorded just
+  before a restart or a crash: until now they waited for that conversation's
+  next turn. A conversation that stays unread is handed over 3 times, then
+  left for a day. Nothing is handed over past the lane's ceiling for the day.
+  A pass does not start while a turn is running; it waits up to 10 minutes,
+  then runs. Each run is one line in the agent's log with its counts, and a
+  trace event: `upkeep_run` (closed, merged, reaffirmed, settled, unread,
+  failed, seconds) or `upkeep_error`. `MemoryStore` gains two optional
+  methods, `maintain()` and `unread()`; a store without `maintain` gets no
+  timer, and one that does its own upkeep can answer with nothing done.
+- **A secret the filter took out of memory is not learned back** (issue #315,
+  item 6). When the filter retires a row as a secret, the store now keeps a
+  hash of that statement (never its words), and `memory.remember` and the
+  filter are refused the same statement afterwards, from anyone, in any
+  conversation; the tool's result tells the model so it can tell the person.
+  It matches the same words after case, spacing and closing punctuation. A
+  rewording is not matched by code: it is saved and is the filter's reader's
+  to judge again. The lines the secret was said in stay blanked, and a
+  blanked line costs no model call when the lane reads it again after a
+  restart; the closing pass reads the lines as they are stored, so a thread
+  it writes cannot hold what was blanked.
+- **A secret said in a sentence is taken out before it is stored** (issue
+  #316). techne redacts what has a credential's shape (a vendor's token
+  prefix, `password=...`); it does not see "the password for the printer is
+  ...". Now the value in such a sentence is replaced with a redaction marker
+  at the three writes daedalus makes: a recorded turn (`memory.record_turns`),
+  a statement saved by `memory.remember` (the tool's result tells the model,
+  so it can tell the person), and a row the filter would keep (refused). It
+  is a pattern, in English: a made-up looking value after a word that names
+  a secret. A password made of plain words, or a secret called by another
+  word, is not seen by it; with `memory.filter` on, the lane's reader is the
+  second net for those.
+  The process log never prints what `memory.remember` or `memory.lookup`
+  carried, only that the call happened and how long its text was: a line
+  already written to a log is one no later pass can take back.
+- **`memory.lookup`: the agent can look up an earlier conversation by topic and
+  date** (issue #315, item 5). With `memory.personal: techne`, `memory.lookup: true`
+  and `memory.lookup` in `tools.allow`, the model is offered one tool,
+  `memory.lookup(topic, since, until)`, with the days as `YYYY-MM-DD` in UTC. It
+  returns what the agent kept and, when `memory.record_turns` is on, what was said
+  in earlier conversations the asking person took part in: their message and the
+  reply, with day and time. Who is asking comes from the transport, never from
+  the model, and another person's conversations are not returned. With a window,
+  the rows of those days are read first and the topic is matched inside them, so
+  newer talk on the same words cannot crowd an older day out. The answer has a
+  ceiling and says when more was found than it shows, or when the window holds
+  more than one lookup reads. No model call is added, and the tool is not
+  offered while the agent answers a colleague.
+- **A recorded Slack thread continues after a restart, however old it is** (the need
+  behind issue #310). With `memory.record_turns` on, a thread the transport no
+  longer holds is read back from the agent's memory store on its next reply:
+  what each person said, with who said it, and each reply, in order. Tool calls
+  stay in the store and are not replayed. A thread the agent was following is
+  followed again: the first recorded turn of a followed conversation now opens
+  with one `daedalus.followed` row. The seven-day journal is still written and
+  still read; when both hold the thread, the copy with more messages is used, so
+  a thread that began before recording was turned on comes back whole while the
+  journal has it. A store that cannot be read leaves the journal's copy. Without
+  `memory.record_turns` nothing changes.
+- **`memory.weighted`: what the agent was told is in the prompt, inside fixed
+  ceilings** (issue #315, items 1, 3 and 4, and where item 2's block goes). With
+  `memory.personal: techne` and `memory.weighted: true`, the memory part of the
+  system prompt becomes three blocks. `## What you always keep in mind` holds the
+  rows kept at confidence `high`, chosen and ordered by techne's own selection for
+  what to load at the start of a session, whatever the message asks; it sits after
+  the owners' rules and above the clock, and a row ends with the id of who said it.
+  `## The person speaking` holds a few rows tagged with the id of whoever sent the
+  newest message, low confidence included, and tells the model to bring them up
+  with that person only. `## What you remember` is the search as before, less the
+  rows already shown and less a `low` row that names other people. The blocks are
+  held to 2,000, 600 and 4,000 characters of row text (one row to 240, one search
+  hit to 1,500), a cut row ends ` [clipped]`, and rows past a ceiling are left out,
+  so the size of the prompt does not follow the size of the store. The two kept
+  blocks are plain reads of the store: no embedding and no model call. A part that
+  cannot be read is logged and left empty, and the task goes on. A `memory_read`
+  event carries the three counts. Off by default, where the prompt is built exactly
+  as before, and refused at load without `personal: techne`.
+- **`memory.remember`: a person can tell the agent to remember something** (issue
+  #316, first part). With `memory.personal: techne`, `memory.remember: true` and
+  `memory.remember` in `tools.allow`, the model is offered one tool,
+  `memory.remember(fact)`. A call writes the statement into the agent's techne store
+  at once as a `fact` row with confidence `high`, source `person`, a `speaker:<id>`
+  tag and the conversation's techne session in `origin_session`. The speaker is the
+  transport's id for whoever sent the newest message (a Slack user id, or the
+  sign-in a trusted room relayed); the model cannot name one. Before the write the
+  store is searched for the same statement (the same words, whatever the case,
+  spacing or closing punctuation): a match at `high` from the same person only has
+  its confirmation date moved, and a match kept lower or said by someone new becomes
+  one new revision that names every speaker and supersedes the old row. The lookup
+  is techne's keyword search, so a save computes no embedding and calls no model; a
+  rewording of a kept statement is not caught and adds a row. The tool is withheld
+  while the agent answers a colleague. A failed write comes back to the model as a
+  tool error. Off by default, and refused at load without `personal: techne`.
+- **`memory.record_turns` writes every completed turn into the agent's techne store**
+  (issue #192, first step). With `memory.personal: techne` and `record_turns: true`, a
+  completed task adds one techne observation per event of that turn: each message a
+  person sent since the last reply (`user_prompt`, with a first line `speaker: <id>`
+  when the speaker is known), each tool call under the tool's name (arguments cut at
+  1,000 characters, the result at 2,000, 40 calls a turn), and the reply
+  (`assistant_reply`). A conversation is one techne session, `daedalus:<context id>`,
+  with a digest of the verified caller in the id when there is one, so two callers that
+  reuse a context id do not share a record. The session is never closed; a checkpoint
+  pass after each turn keeps its threads current. That path runs with no sync adapter,
+  no reflection and the heuristic thread detector, so a conversation is never queued
+  to leave the agent and recording never calls a model. techne redacts credentials at
+  the write. A failed write is logged, traced as `turn_record_error`, and the task
+  still completes. Off by default, and refused at load without `personal: techne`.
+  `journal.db` is still written and nothing reads the new rows into a prompt yet; both
+  change when the agent reads its record back from the store. A resumed task is not
+  recorded, as it is not journaled.
 - **`tools.on_truncated`** (`reply`, `fail` or `continue`, default `reply`): what a reply
   cut off by `max_tokens` with no tool call becomes on the litellm engine. `reply` keeps
   today's behaviour; `fail` makes it a FAILED task with reason 702 so a caller can't take it
@@ -91,6 +333,22 @@ Issue and pull request numbers all refer to this repository, written in full.
   `DAFFYNE_CONFIG=$TECHNE_HOME/daffyne.yaml` when that file is on the memory volume and
   nothing set it, so an operator ships an index as two files beside `techne.db`. The guide
   `daedalus guide diary` says how to seed a specialist from one.
+
+### Fixed
+
+- **The `memory.remember` tool no longer has the agent say what it did not save.**
+  Its description told the model not to call it for anything the person did not
+  ask to keep, and some models repeated that to people ("I haven't saved this,
+  since you didn't ask me to"). The description now says to use the tool only
+  for what was asked for, and to leave memory out of the reply otherwise.
+- **`thinking: {mode: off}` no longer fails every call to a hosted model behind an
+  OpenAI-compatible proxy.** On an `openai/` route, off sends the body field that
+  Qwen-style servers read (`chat_template_kwargs`). A proxy in front of a hosted model
+  refuses a body with that field, so every call failed, and with it the memory
+  filter, which asks with thinking off (issue #316). A refusal that names the field
+  is now answered by asking once more without it, and the client stops sending it.
+- **A tool call's arguments and result are printed to the log with the value of a
+  secret said in a sentence taken out**, as they are stored (issue #316).
 
 ## [0.11.1] — 2026-12-02
 

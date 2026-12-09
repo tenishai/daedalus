@@ -179,6 +179,94 @@ and gateway issue-tracker tools; it needs those two blocks on.
   memory at every load; nothing is written to the volume. Recalled rows keep their date
   and `file:line` anchor. Reach for it when: the agent should answer from the operator's
   own past sessions. Needs the `diary` extra; `daedalus guide diary` walks through it.
+- **`memory.record_turns: true`** (with `memory.personal: techne`, off by default): after
+  each completed task the agent writes that turn into its own techne store: what each
+  person said and who said it, each tool call with its arguments and result cut to a
+  bounded length, and the reply. One techne session per conversation, kept open, with
+  techne's threads kept current after every turn. techne redacts credentials at the
+  write, and the value of a secret said in a sentence ("the password is ...") is
+  taken out before it. Nothing recorded this way leaves the agent, and recording makes no model call.
+  A failed write is logged and the task still completes. A Slack thread recorded this
+  way continues after a restart however old it is: the transport reads it back from
+  the store on its next reply, where the seven-day conversation journal alone forgets
+  it after a week. The journal is still written. Reach for it when: the agent should
+  keep a record of its conversations that outlives the journal.
+- **`memory.remember: true`** (with `memory.personal: techne`, off by default): adds
+  the `memory.remember` tool. When a person says "remember that ...", the agent keeps
+  the statement in its own techne store at once, at techne's top confidence, with who
+  said it (the transport's id for the person, never a name the model supplies) and
+  which conversation it was said in. The store is checked first: the same statement
+  said again confirms the row it already has instead of adding another, and one kept
+  as a lower-confidence guess is raised. Saving makes no model call, and there is no
+  queue and nothing to approve. A password, key or token in the statement is left
+  out of what is kept, and the agent is told so. List `memory.remember` in
+  `tools.allow`, as for any
+  tool. Another agent or app can ask for a thing to be kept too: it is kept under
+  that program's own id, marked as a program's words, and never at the top weight.
+  The agent knows a person by every id it has seen for them (a chat member id and an
+  email are one person) and by name when the transport gives one. Reach for it when:
+  people should be able to teach the agent in the conversation they are already in.
+- **`memory.weighted: true`** (with `memory.personal: techne`, off by default): the
+  agent reads its memory by weight, inside fixed ceilings. What it keeps at techne's
+  top confidence (what people asked it to remember, what was confirmed) is in every
+  prompt, whether or not a search for the message would have found it. What the
+  person speaking told it earlier, small talk included, is in that person's prompt
+  and nobody else's. The search for the message runs as before, with long rows cut
+  and marked, and a low-confidence row that names other people is left out. The
+  three parts are held to 2,000, 600 and 4,000 characters, so the prompt does not
+  grow with the store. No model call is added. Reach for it when: the agent should
+  know what it was told without being asked the right question.
+- **`memory.lookup: true`** (with `memory.personal: techne`, off by default): adds
+  the `memory.lookup` tool. When a person points at something from before ("what did
+  we say about monitor A two days ago?"), the agent looks it up by topic, by a window
+  of days, or both. It finds what the agent kept and, with `memory.record_turns` on,
+  what was said in earlier conversations: the person's message and the reply, with
+  the day and time. A person is shown only conversations they took part in, and who
+  is asking comes from the transport, never from the model. A window is read by its
+  days first, so a busy week since does not push an older day out of reach. The
+  answer is held to about 5,500 characters and says so when more was found. No model
+  call is added. List `memory.lookup` in `tools.allow`. It is not offered while the
+  agent answers a colleague. Reach for it when: people should be able to pick an old
+  conversation back up.
+- **`memory.filter: true`** (with `memory.personal: techne` and
+  `memory.record_turns: true`, off by default): the agent keeps what is worth keeping
+  from its conversations without being asked. After a reply is sent, a background
+  lane reads the new lines and asks a model what to keep and how much it weighs:
+  `high` when a person asked for it to be kept or said it again, `medium` for what
+  bears on the agent's work, `low` for small talk. Anyone who talks to the agent can
+  be kept from, each row carries who said it, and a thing said again goes up a step
+  and stays one row. Nothing waits on the lane, a greeting costs no model call, and
+  one agent asks at most 300 questions and keeps at most 200 rows a day. With
+  `memory.remember` on as well, "remember this" still saves at once and the lane
+  settles what that row weighs, within seconds of the reply; when the row turns
+  out to hold a secret (a password, a code phrase, a lock combination), the lane
+  takes it out again and blanks the lines it was said in, the one thing it ever
+  removes. `memory.filter_model` names a smaller model for the
+  lane on the agent's own endpoint and key; a very small model answers the question
+  less reliably, so try it on your own conversations first. Turn `memory.weighted`
+  on with it, so low rows are shown only to the person who said them. Reach for it
+  when: the agent should learn from the people it works with, not only from its
+  owner.
+- **`memory.trusted`** (a list, with `memory.remember` or `memory.filter`; absent by
+  default): the people whose words the agent keeps in mind in every conversation.
+  Each entry is a person's email or a transport's id for them (a Slack member id).
+  Without the list anyone's can be, as above. With it, only a listed person's
+  "remember that ..." is kept at the top weight, and only a listed person saying a
+  thing again raises it. What everyone else says is still kept and still carries
+  who said it, so the agent can pick a conversation back up with them; it is read
+  when it bears on the message, not in every prompt. Who is speaking comes from the
+  transport, never from the model. A program (another agent, an app) is never on
+  the list. Reach for it when: many people talk to the agent
+  and a few of them decide what it should always know.
+- **`memory.upkeep: true`** (with `memory.personal: techne`, off by default): memory
+  is looked after on a timer inside the agent, every `memory.upkeep_minutes` (60 by
+  default). A pass calls no model and deletes nothing that was kept: it closes
+  conversations that went quiet, turns rows that say the same words into one, keeps
+  a fact that is still being found from fading, and settles the plain retire
+  proposals nobody reviews. With `memory.filter` on it also hands the filter any
+  conversation it has not read, so lines recorded just before a restart are not
+  left behind. Each run is one line in the agent's log. Reach for it when: the
+  agent runs for weeks as a chat agent, with nobody ending its conversations.
 - **`memory.revision: operator`** (opt-in): a background pass where the agent's model
   judges techne's contradiction candidates. A correction the operator taught is promoted;
   one a colleague asserted is promoted only at two agrees (the asserter counts as one, and
@@ -296,7 +384,7 @@ The distribution is `tenish-daedalus`; the import package and the CLI are `daeda
 From a pinned git tag:
 
 ```bash
-pip install "tenish-daedalus[a2a,slack] @ git+https://github.com/tenishai/daedalus.git@v0.11.1"
+pip install "tenish-daedalus[a2a,slack] @ git+https://github.com/tenishai/daedalus.git@v0.14.0"
 ```
 
 or, optionally, from a package index your team runs, as `tenish-daedalus`. The `techne` extra needs a

@@ -310,3 +310,60 @@ async def test_the_gateways_spend_refusal_is_its_own_error(monkeypatch):
     with pytest.raises(LLMError) as other:
         await caller.complete([{"role": "user", "content": "hi"}])
     assert not isinstance(other.value, SpendLimitReached)
+
+
+async def test_a_proxy_that_refuses_the_template_switch_is_asked_again_without_it(monkeypatch):
+    """A hosted model behind an OpenAI-compatible proxy answers the vLLM field with a
+    400 that names it. The call is made again without the field, the rest of the body
+    stays, and the client does not send the field a second time."""
+    import litellm
+
+    from daedalus.bundle import SamplingSpec
+
+    calls = []
+
+    async def fake(**kwargs):
+        calls.append(kwargs)
+        if "chat_template_kwargs" in (kwargs.get("extra_body") or {}):
+            raise RuntimeError(
+                'BadRequestError - {"type":"invalid_request_error",'
+                '"message":"chat_template_kwargs: Extra inputs are not permitted"}'
+            )
+        return _response()
+
+    monkeypatch.setattr(litellm, "acompletion", fake)
+    client = LiteLLMClient(
+        "openai/some-hosted-model",
+        api_base="http://gateway",
+        thinking=ThinkingSpec(mode="off"),
+        sampling=SamplingSpec(top_k=20),
+    )
+    first = await client.complete([{"role": "user", "content": "hi"}])
+    assert first.text == "X=1"
+    assert [sorted(c.get("extra_body") or {}) for c in calls] == [
+        ["chat_template_kwargs", "top_k"],
+        ["top_k"],
+    ]
+    await client.complete([{"role": "user", "content": "hi"}])
+    assert len(calls) == 3
+    assert "chat_template_kwargs" not in calls[2]["extra_body"]
+
+
+async def test_another_refusal_is_not_asked_again(monkeypatch):
+    import litellm
+
+    from daedalus.llm import LLMError
+
+    calls = []
+
+    async def refuse(**kwargs):
+        calls.append(kwargs)
+        raise RuntimeError("BadRequestError: max_tokens is too large")
+
+    monkeypatch.setattr(litellm, "acompletion", refuse)
+    client = LiteLLMClient(
+        "openai/m", api_base="http://gateway", thinking=ThinkingSpec(mode="off")
+    )
+    with pytest.raises(LLMError):
+        await client.complete([{"role": "user", "content": "hi"}])
+    assert len(calls) == 1

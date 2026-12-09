@@ -260,7 +260,7 @@ jobs:
       # A published image is scanned and reported, never failed: nothing would be pushed,
       # and a CVE found since the tag must not stop its release from being finished.
       - name: No high or critical vulnerability that has a fix
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439  # v7.4.2
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6  # v7.4.3
         with:
           image: ${{ steps.published.outputs.subject }}
           fail-build: ${{ steps.published.outputs.reuse != 'true' }}
@@ -272,7 +272,7 @@ jobs:
           config: daedalus/.grype.yaml
 
       - name: SBOM
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c  # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
         with:
           image: ${{ steps.published.outputs.subject }}
           format: spdx-json
@@ -350,7 +350,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e  # v10.3.2
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
 
       - name: Build the sdist and wheel, and check them
         run: |

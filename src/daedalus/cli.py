@@ -11,8 +11,10 @@ import daedalus
 from daedalus.agent import Agent, usage_text
 from daedalus.bundle import BundleError
 from daedalus.llm import LLMError
+from daedalus.memory.secret import redact
 from daedalus.scaffold import create_bundle
 from daedalus.task import TaskState
+from daedalus.tools.memory import LOOKUP_TOOL, REMEMBER_TOOL
 from daedalus.transports.cli import CliApprover, CliTransport, run_once
 
 
@@ -116,15 +118,30 @@ _OPERATOR_GATE_EVENTS = frozenset(
 )
 
 
+#: What these two carry is the agent's memory itself: what a person asked it
+#: to keep, and what it kept. A secret in plain words has no shape a pattern
+#: sees, and the memory filter can take it out of the store but not out of a
+#: log line already written. So the log says the call happened and how long
+#: its text was, never the text (#316).
+_MEMORY_TOOLS = frozenset({REMEMBER_TOOL, LOOKUP_TOOL})
+
+
 def _print_event(event: dict) -> None:
     kind = event["type"]
     if kind == "tools_offered":
         names = ", ".join(event["names"]) or "none (empty allowlist or no provider)"
         click.echo(f"  [tools] offering: {names}")
     elif kind == "tool_call":
-        click.echo(f"  [tool] → {event['name']} {_short(json.dumps(event['arguments']))}")
+        # The log outlives the conversation and is read by more people (#316).
+        said = redact(json.dumps(event["arguments"]))
+        if event["name"] in _MEMORY_TOOLS:
+            said = f"({len(said)} characters, not logged)"
+        click.echo(f"  [tool] → {event['name']} {_short(said)}")
     elif kind == "tool_result":
-        click.echo(f"  [tool] ← {_short(event['content'])}")
+        said = redact(event["content"])
+        if event.get("name") in _MEMORY_TOOLS:
+            said = f"({len(said)} characters, not logged)"
+        click.echo(f"  [tool] ← {_short(said)}")
     elif kind == "reasoning":
         click.echo(f"  [think] {_short(event['text'])}")
     elif kind == "salvage":
@@ -157,6 +174,17 @@ def _print_event(event: dict) -> None:
             f"  [compact] prompt at {event['input_tokens']} tokens: stubbed "
             f"{event['results']} old tool result(s), {event['chars_removed']} chars"
         )
+    elif kind == "upkeep_run":
+        # Counts only (#315): the pass's last run and what it did, in the log.
+        done = " ".join(
+            f"{key}={event[key]}"
+            for key in ("closed", "merged", "reaffirmed", "settled", "unread", "seconds")
+            if key in event
+        )
+        failed = f" failed={','.join(event['failed'])}" if event.get("failed") else ""
+        click.echo(f"  [memory] upkeep: {done}{failed}")
+    elif kind == "upkeep_error":
+        click.echo(f"  [memory] upkeep failed: {_short(redact(str(event.get('error'))))}")
     elif kind in _OPERATOR_GATE_EVENTS and "sub" in event:
         # THE OPERATOR GATE, RENDERED, because otherwise it is not observable
         # at all (#49 r2). `docker/entrypoint.sh` runs with -v, so this
