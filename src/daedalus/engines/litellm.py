@@ -734,6 +734,11 @@ class LiteLLMEngine:
                 question = question_of(call.arguments)
                 if question is not None:
                     turn.emit("tool_call", name=ASK_TOOL, arguments=call.arguments)
+                    # The tool's description tells the model to call it alone; any
+                    # call beside it is not run, and the trace says which.
+                    skipped = [resolve(c.name) or c.name for c in tool_calls if c is not call]
+                    if skipped:
+                        turn.emit("ask_skipped_calls", names=skipped)
                     await turn.checkpoints.drop(turn.task.id)
                     turn.emit("input_required", question=question)
                     return turn.task.reply(

@@ -443,7 +443,11 @@ back. Persona constant, transport variable:
   it instead of guessing (it cannot see the app's event subscriptions, so the
   manifest has to match the mode). Followed threads live in memory: after a
   restart, a `thread`-mode agent answers an old thread only when mentioned,
-  and only a new thread started with a mention is followed again. DMs
+  and only a new thread started with a mention is followed again. In
+  `mention` and `thread` mode alike, a thread whose last turn ended with an
+  `ask.person` question (#312) takes the next reply from the person asked
+  without a mention, wherever in the thread the agent was asked; only that
+  person, only until they answer, and not across a restart. DMs
   keep full delivery in every mode, and
   subtypes/duplicates are still dropped, except the two Slack puts on a
   person's own message: `file_share` (it carries an upload) and

@@ -22,7 +22,8 @@ _SPEC = {
         "Stop and ask a person a question you need answered before you can go on. "
         "This ends your turn: the question is your whole reply, nothing runs after "
         "this call, and the person's answer arrives as the next message in this "
-        "conversation. Ask one specific question, with what you have found so far."
+        "conversation. Ask one specific question, with what you have found so far. "
+        "Call it on its own: any other tool you call in the same step does not run."
     ),
     "parameters": {
         "type": "object",

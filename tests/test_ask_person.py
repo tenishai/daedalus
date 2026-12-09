@@ -358,6 +358,85 @@ async def test_slack_the_tool_itself_posts_nothing(tmp_path):
     assert len(api.updates) == 1
 
 
+# -- the answer gets back in, whatever the wake mode (#312) -----------------------
+
+SELF = "USELF"
+
+
+def _channel_transport(wake):
+    transport, api, _ = make()
+    transport.wake = wake
+    transport.user_id = SELF
+    return transport, api
+
+
+def _said(text, ts, thread=None, user="U1", mention=False):
+    """A person's message in a channel; an @-mention arrives as Slack sends it to
+    the mentioned app, as an `app_mention`."""
+    extra = {"type": "app_mention"} if mention else {}
+    words = f"<@{SELF}> {text}" if mention else text
+    return event(words, ts=ts, thread=thread, user=user, channel_type="channel", **extra)
+
+
+async def test_slack_mention_mode_the_asked_persons_reply_needs_no_mention(tmp_path):
+    llm = ScriptedLLM(tool_turn(ASK_CALL("Prod or staging?")), "Deploying to staging.")
+    agent = await _slack_agent(tmp_path, llm)
+    transport, api = _channel_transport("mention")
+
+    await transport.handle_event(_said("deploy it", "30.0", mention=True), agent)
+    assert transport._threads[(CH, "30.0")].state is TaskState.INPUT_REQUIRED
+    # someone else's reply is not the answer, and is dropped as before
+    await transport.handle_event(_said("prod!", "30.5", thread="30.0", user="U2"), agent)
+    assert len(llm.calls) == 1
+    await transport.handle_event(_said("staging", "31.0", thread="30.0"), agent)
+    assert len(llm.calls) == 2
+    assert api.updates[-1][2] == "Deploying to staging."
+    assert transport._threads[(CH, "30.0")].state is TaskState.COMPLETED
+    # answered: the next unmentioned reply is dropped again
+    await transport.handle_event(_said("thanks", "32.0", thread="30.0"), agent)
+    assert len(llm.calls) == 2
+
+
+@pytest.mark.parametrize("wake", ["mention", "thread"])
+async def test_slack_asked_part_way_down_someone_elses_thread_the_answer_gets_in(
+    tmp_path, wake
+):
+    llm = ScriptedLLM(tool_turn(ASK_CALL("Which service?")), "Restarting api.")
+    agent = await _slack_agent(tmp_path, llm)
+    transport, api = _channel_transport(wake)
+
+    await transport.handle_event(_said("is prod down?", "40.0", user="U2"), agent)
+    assert llm.calls == []  # not ours: no mention, nobody asked us
+    await transport.handle_event(
+        _said("restart it", "41.0", thread="40.0", mention=True), agent
+    )
+    assert len(llm.calls) == 1
+    assert (CH, "40.0") not in transport._owned  # a mid-thread ask follows nothing
+    await transport.handle_event(_said("chatter", "41.5", thread="40.0", user="U2"), agent)
+    assert len(llm.calls) == 1
+    await transport.handle_event(_said("the api", "42.0", thread="40.0"), agent)
+    assert len(llm.calls) == 2
+    assert api.updates[-1][2] == "Restarting api."
+    await transport.handle_event(_said("ok", "43.0", thread="40.0"), agent)
+    assert len(llm.calls) == 2
+
+
+async def test_litellm_calls_skipped_beside_the_ask_are_named_in_the_trace(tmp_path):
+    tools = AskAndFiles([READ_SPEC])
+    read = ToolCall(id="r", name="files__read", arguments={"path": "/x"})
+    llm = ScriptedLLM(tool_turn(read, ASK_CALL()))
+    seen = []
+    agent = _agent(tmp_path, llm, tools, on_event=seen.append)
+    await agent.handle_task(Task.from_text("go"))
+    skipped = [e for e in seen if e.get("type") == "ask_skipped_calls"]
+    assert [e["names"] for e in skipped] == [["files.read"]]
+
+
+async def test_the_tool_tells_the_model_to_call_it_alone():
+    [spec] = await AskToolProvider().tools()
+    assert "does not run" in spec["description"]
+
+
 # -- the journal, and the a2a continuation --------------------------------------
 
 

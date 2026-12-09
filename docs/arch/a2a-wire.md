@@ -1,8 +1,8 @@
 ---
 card: arch-card:daedalus-a2a-wire
-updated: 2026-12-08
-anchor: src/daedalus/transports/a2a.py sha=71a957d190e0f4f7e16d9a1bc81b797ed51490dc
-anchor: src/daedalus/task.py sha=df2c28a81b27edacb41b9297df6a82d9fb1c9da9
+updated: 2026-12-09
+anchor: src/daedalus/transports/a2a.py sha=dba7455cf33a283bf786a6a70ac93f62928476fa
+anchor: src/daedalus/task.py sha=c23857fccf8cb9aac11c0fefb92a8806fca29453
 anchor: src/daedalus/memory/teach.py sha=2422c4be556eedd59f5f0f0aa9ec46f08dfe5d63
 ---
 # a2a-wire — the agent as a callable peer (cabal, kobo)

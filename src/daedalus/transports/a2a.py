@@ -320,8 +320,9 @@ def build_a2a_app(
         was OOM-killed; finished tasks and tasks waiting for a person's answer
         (input-required, #312) are dropped oldest first past max_tasks, a running
         one never. A dropped id answers like an unknown one, so a late answer to
-        an evicted question on its taskId is refused; sent without it, the thread
-        starts from the journal."""
+        an evicted question on its taskId is refused; sent without it, it starts
+        a new task with no history. (The journal brings a conversation back only
+        on Slack, where the thread names it; a2a reads nothing back.)"""
         tasks[task.id] = task
         tasks.move_to_end(task.id)
         excess = len(tasks) - max_tasks

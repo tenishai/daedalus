@@ -115,7 +115,8 @@ Built-in groups, under `tools.builtin`, stack beside the provider:
   egress is not controlled, so it is not a sandbox for untrusted code.
 - **`ask`**: `ask.person`, which ends the turn as a question to a person: the task ends
   `input-required` (reason 700) with the question as its reply, and the person's answer
-  continues it. Offer it with `tools.builtin.ask: {}` and list `ask.person` in `tools.allow`.
+  continues it. In a Slack channel that answer needs no mention, whatever the wake mode.
+  Offer it with `tools.builtin.ask: {}` and list `ask.person` in `tools.allow`.
   Not offered for a colleague's task.
 
 Sidecar blocks also stack beside the provider when configured: `github` and `jira` (room
