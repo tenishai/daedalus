@@ -21,7 +21,8 @@ AR_IMAGE ?=  # e.g. <location>-docker.pkg.dev/<project>/<repo>/daedalus-runtime
 INDEX_URL ?=
 AR_TOKEN ?=
 # DIARY=1 adds the daffyne recall source (#265) from a sibling ../daffyne checkout. With INDEX_URL
-# set it asks the index instead, which works only once daffyne is published there (not yet).
+# set it asks the index instead, which works only when that index has daffyne (PyPI does not).
+# The release image always carries it (release.yml checks daffyne out at DAFFYNE_VERSION).
 DIARY ?=
 DEPS := $(if $(INDEX_URL),--build-arg EXTRA_INDEX_URL=$(INDEX_URL) --build-arg AR_TOKEN=$(AR_TOKEN),--build-context techne=../techne --build-context liminal=../liminal)
 DEPS += $(if $(DIARY),$(if $(INDEX_URL),--build-arg DIARY=1,--build-context daffyne=../daffyne),)

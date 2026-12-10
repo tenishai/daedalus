@@ -61,12 +61,12 @@ them to techne's `recall.allowed_sources` in memory on every load; the techne ho
 `config.yaml` is left as it is. An entry point that is named but not installed is reported
 by techne as unavailable and the agent carries on with its own memory.
 
-The runtime image carries the reader only when built with it. daffyne is on neither PyPI
-nor the tenish index yet, so today the one way in is a sibling `../daffyne` checkout:
-`make image DIARY=1` without `INDEX_URL` (it passes `--build-context daffyne=../daffyne`),
-or `pip install -e ../daffyne` next to daedalus for a local run. `--build-arg DIARY=1` with
-`INDEX_URL` set, and `pip install 'tenish-daedalus[diary]'`, will work once daffyne is
-published to the index; until then they fail to resolve `daffyne`.
+Every runtime image published since 0.16.0 carries the reader: `release.yml` checks daffyne
+out at the tag the Dockerfile pins (`ARG DAFFYNE_VERSION`) and hands it in as a build
+context, as it does techne and liminal. A local build does the same from a sibling
+`../daffyne` checkout with `make image DIARY=1`. daffyne is not on PyPI, so a plain
+`pip install 'tenish-daedalus[diary]'` resolves only against an index that has it; for a
+local run, `pip install -e ../daffyne` next to daedalus.
 
 ## 4. What the model sees
 

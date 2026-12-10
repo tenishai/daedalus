@@ -6,6 +6,26 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+### Added
+
+- **Every published runtime image carries the diary reader** (#265, second half). `release.yml`
+  checks daffyne out at the tag the Dockerfile pins (`ARG DAFFYNE_VERSION`, 0.1.0) and hands it
+  in as a build context, as it does techne and liminal, so a bundle's
+  `memory.recall_sources: [daffyne]` works on the room's runtime without a special image. Until
+  now the reader rode only in a local `make image DIARY=1` build, and a room pinned to a
+  published tag could not consult a diary. The `techne` CI leg installs daffyne at the same tag,
+  so `tests/test_memory_diary.py` runs on main. A new test keeps the three siblings' pins,
+  checkouts and build contexts in step across every build job.
+
+### Changed
+
+- **The runtime image pins techne 0.20.0** (was 0.19.1; `requirements-sources.txt` follows).
+  0.20.0 is MIT, on PyPI as `tenish-techne`, and carries the memory fixes behind daedalus 0.12's
+  record-and-filter loop: a consolidate merge keeps its sources' tags, anchor and provenance; a
+  deleted memory is retired behind a tombstone instead of staying current; two processes filling
+  an empty FTS index no longer corrupt it; `techne restore` locks out live writers. The
+  `techne` extra's floor stays 0.19.1 (techne.api). Nothing changes in a bundle.
+
 ## [0.15.0] — 2026-12-09
 
 ### Added
