@@ -118,3 +118,44 @@ def test_release_publishes_to_pypi_last_by_trusted_publishing_from_a_tag():
     assert step.get("if") == "github.ref_type == 'tag'", "a dry run never uploads"
     given = set(step.get("with", {}))
     assert not {"password", "user"} & given, "Trusted Publishing takes no token"
+
+
+DOCKERFILE = WORKFLOW.parent.parent.parent / "docker" / "Dockerfile"
+SIBLINGS = {"techne": "TECHNE_VERSION", "liminal": "LIMINAL_VERSION", "daffyne": "DAFFYNE_VERSION"}
+
+
+def test_release_builds_from_every_sibling_the_dockerfile_pins():
+    """techne, liminal and daffyne reach the image as named build contexts (#265: the
+    diary reader rides in every published runtime, not only a local `make image DIARY=1`
+    build).
+    Each build job reads the tag from the Dockerfile's ARG, checks the sibling out at it,
+    and every build step hands all three in; a sibling missing from one step would ship an
+    image without it under the same tag."""
+    dockerfile = DOCKERFILE.read_text()
+    for arg in SIBLINGS.values():
+        assert re.search(rf"^ARG {arg}=\d+\.\d+\.\d+$", dockerfile, re.M), (
+            f"the Dockerfile pins {arg}"
+        )
+    for name, job in _release_jobs().items():
+        steps = job.get("steps", [])
+        builds = [s for s in steps if s.get("uses", "").startswith("docker/build-push-action@")]
+        if not builds:
+            continue
+        for sibling, arg in SIBLINGS.items():
+            reads = [
+                s for s in steps
+                if arg in s.get("run", "") and f"{sibling}=v$(" in s.get("run", "")
+            ]
+            assert reads, f"{name} must read {arg} into steps.version.outputs.{sibling}"
+            checkouts = [
+                s for s in steps
+                if s.get("with", {}).get("repository") == f"tenishai/{sibling}"
+                and s["with"].get("ref") == f"${{{{ steps.version.outputs.{sibling} }}}}"
+                and s["with"].get("path") == sibling
+            ]
+            assert checkouts, f"{name} must check out tenishai/{sibling} at its tag, path {sibling}"
+            for build in builds:
+                contexts = build["with"]["build-contexts"].split()
+                assert f"{sibling}={sibling}" in contexts, (
+                    f"{name}: a build step lacks the {sibling} context; the image ships without it"
+                )
