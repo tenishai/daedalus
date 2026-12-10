@@ -1,9 +1,9 @@
 # Source pins for non-PyPI dependencies.
 #
-# daedalus's `techne` extra depends on techne (distribution `tenish-techne`), which is not published to a public
-# index (the name "techne" on PyPI is an unrelated package). This file supplies the
-# concrete git source so the extra installs on a clean machine, given credentials
-# for the private repo.
+# daedalus's `techne` extra depends on techne (distribution `tenish-techne`; the name
+# "techne" on PyPI is an unrelated package). tenish-techne is on PyPI since 0.20.0; this
+# file keeps the concrete git source at the tag the runtime image pins, so a clean
+# machine and the image resolve the same techne.
 #
 #   Non-dev install with memory:
 #       pip install -r requirements-sources.txt ".[techne]"
@@ -14,4 +14,4 @@
 # Bump the pinned tag when consumers should pick up a new techne release, and lift
 # the matching `tenish-techne>=X` floor in pyproject.toml's `techne` extra so the abstract
 # floor and the concrete pin stay in step.
-tenish-techne[vectors] @ git+https://github.com/tenishai/techne.git@v0.19.1
+tenish-techne[vectors] @ git+https://github.com/tenishai/techne.git@v0.20.0

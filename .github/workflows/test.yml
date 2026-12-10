@@ -77,7 +77,9 @@ jobs:
           UV_INDEX_TENISH_PASSWORD: ${{ secrets.TENISH_INDEX_TOKEN }}
         run: |
           uv pip install --system --index tenish=https://pypi.tenish.ai/simple/ -e ".[dev,techne]"
-          python -c "import importlib.metadata as m; print('tenish-techne', m.version('tenish-techne'))"
+          # The diary reader, at the tag the runtime image pins, so tests/test_memory_diary.py runs here.
+          uv pip install --system "daffyne @ git+https://github.com/tenishai/daffyne.git@v$(sed -n 's/^ARG DAFFYNE_VERSION=//p' docker/Dockerfile)"
+          python -c "import importlib.metadata as m; print('tenish-techne', m.version('tenish-techne'), 'daffyne', m.version('daffyne'))"
       - run: ruff check src tests docker conftest.py
       - name: Pytest (full suite, techne required)
         env:

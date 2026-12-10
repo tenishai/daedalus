@@ -6,7 +6,8 @@
 #                                    BUNDLE_ARTIFACT=<registry>/<agent>-bundle:current in the
 #                                    pod's env and the runtime pulls it at start: bundle_pull.py)
 #
-# techne and liminal are not on PyPI. Two ways to supply them, same image:
+# liminal is not on PyPI (techne is, as tenish-techne, since 0.20.0). Two ways to supply
+# them, same image:
 # (liminal's distribution is `tenish-liminal` since its 0.4.0, and was
 # `tenishai-liminal` in 0.3.0; the import package is still `liminal`, which is
 # what the build proofs below import. A sibling checkout must be at v0.4.0 or
@@ -42,16 +43,20 @@
 # The tags the release workflow checks techne and liminal out at, to hand them in as the
 # named contexts below. The build itself never reads these two: they are the pins, kept
 # beside the floors they satisfy (techne's matches requirements-sources.txt).
-ARG TECHNE_VERSION=0.19.1
+ARG TECHNE_VERSION=0.20.0
 # What gets installed; see the build stage for how to slim an image down.
 ARG DAEDALUS_EXTRAS=a2a,slack,aws,claude-code
 ARG VERTEX=1
 ARG LIMINAL_VERSION=0.11.0
 FROM scratch AS techne
 FROM scratch AS liminal
-# The diary reader (#265), off unless `--build-context daffyne=` names a checkout (the
-# one way today) or `--build-arg DIARY=1` asks for it from the index (once daffyne is
-# published there; it is not yet).
+# The diary reader (#265): a transcript diary as a techne recall source. The release
+# workflow checks daffyne out at this tag and hands it in as the named context, as it
+# does techne and liminal, so every published runtime image carries the reader and a
+# bundle's `memory.recall_sources: [daffyne]` works on the room's runtime. A local build
+# names a checkout with `--build-context daffyne=` (`make image DIARY=1`) or asks an
+# index that has it with `--build-arg DIARY=1`; with neither, the image has no reader.
+ARG DAFFYNE_VERSION=0.1.0
 FROM scratch AS daffyne
 
 FROM python:3.12-slim AS build
