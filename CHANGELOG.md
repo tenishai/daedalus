@@ -20,8 +20,9 @@ Issue and pull request numbers all refer to this repository, written in full.
   under their own headings, and `## The message` marks where the sender's words begin; a
   short section in the system prompt says so. They are not at the end of the system
   prompt because a llama.cpp server running Qwen4 35B reused nothing that way, and about
-  2,065 of 2,430 tokens this way. A recalled row's later lines are indented, so
-  remembered text can't pass for the message or for its `(From …)` line. `## Notices`
+  2,065 of 2,430 tokens this way. A recalled row's later lines are indented, and
+  a line in a recalled row or an earlier turn that reads as one of these headings gets a
+  backslash, so neither can pass for the message or for its `(From …)` line. `## Notices`
   stays in the system prompt, so a `pre_task` hook whose notices differ per task still
   changes it.
 

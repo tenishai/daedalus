@@ -356,12 +356,16 @@ Then, at the top of the newest user message:
    about a relative date, and to name the dates of any search window it builds from one.
    Turns within a task re-send the same section, so the prompt cache still hits
    (#171, #173, #175, #181, #184).
-2. **`## What you remember`**: what memory recalled for this task, opened by a short note
+2. **`## The person speaking`**, with `memory.weighted` only: what the agent kept from
+   whoever sent the message (#315).
+3. **`## What you remember`**: what memory recalled for this task, opened by a short note
    on what each kind of line is, then one line per row with where it came from:
    `(memory)` for the agent's own knowledge, or the source, date and link of a row from a
    recall source such as a diary (#265, #169). A row's later lines are indented.
-3. **`## The message`**, then the sender's `(From …)` line when there is one, and their
-   words. The first such heading is ours; one typed into a message comes after it.
+4. **`## The message`**, then the sender's `(From …)` line when there is one, and their
+   words. The first such heading is ours: one typed into this message comes after it, and in
+   recalled rows and earlier turns a line reading as any of these headings gets a
+   backslash (the claude-code engine writes earlier turns into the same prompt).
 
 The loop may add one note each when it withholds or drops tools: gated tools nobody can
 approve (#105), a tool provider that refused by policy (#156), and every credentialed tool
@@ -469,8 +473,8 @@ back. Persona constant, transport variable:
   words an outsider wrote; `full` gives it the tools a person's mention gets;
   `off` drops it. The agent's own words never wake it, a bot's words are
   labelled as a program's in the thread's history, a person's turn names who
-  sent it and where (the prompt shows `(From Name <email>, in #channel.)` as its
-  first line, from users.info read once an hour per person and conversations.info
+  sent it and where (the prompt shows `(From Name <email>, in #channel.)` as the
+  first line of their words, from users.info read once an hour per person and conversations.info
   once an hour per channel; `Name <@U...>` without `users:read.email`, `<@U...>`
   when users.info cannot be read; `in a direct message` or `in a group message`
   for a DM, `in <#C...>` when the channel cannot be named; the law hooks and
