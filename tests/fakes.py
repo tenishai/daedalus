@@ -77,3 +77,17 @@ class CannedMemory:
 
     async def commit(self, content: str, kind: str = "fact", tags: str = "") -> None:
         self.committed.append((content, kind, tags) if tags else (content, kind))
+
+
+def newest_turn(call: list[dict]) -> tuple[str, str]:
+    """(what daedalus put above the newest user message, what the sender sent)."""
+    content = next(m for m in reversed(call) if m["role"] == "user")["content"]
+    text = content if isinstance(content, str) else content[0]["text"]
+    opening, mark, sent = text.partition("\n\n## The message\n")
+    assert mark, text
+    return opening, sent
+
+
+def whole_prompt(call: list[dict]) -> str:
+    """Everything daedalus wrote for the model: the system prompt, then the opening."""
+    return call[0]["content"] + "\n\n" + newest_turn(call)[0]

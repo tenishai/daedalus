@@ -13,7 +13,7 @@ import pytest
 from daedalus.agent import Agent
 from daedalus.bundle import Bundle
 from daedalus.task import ImagePart, Message, ReasonCode, Task, TaskState
-from tests.fakes import CannedMemory, ScriptedLLM
+from tests.fakes import CannedMemory, ScriptedLLM, newest_turn, whole_prompt
 
 
 def _write_bundle(
@@ -38,7 +38,7 @@ def make_agent(tmp_path, *, tools=None, **overrides) -> Agent:
 # ---- notices reach the model's context --------------------------------------
 
 
-async def test_notices_land_after_recalled_entries_in_system_message(tmp_path):
+async def test_notices_land_in_the_system_message_and_recalled_entries_do_not(tmp_path):
     llm = ScriptedLLM("ok")
     tools = {
         "a_notice.py": (
@@ -51,9 +51,9 @@ async def test_notices_land_after_recalled_entries_in_system_message(tmp_path):
     )
     await agent.handle_task(Task.from_text("hi"))
     system = llm.calls[0][0]["content"]
-    assert "shaz likes brevity" in system
     assert "keep replies short" in system
-    assert system.index("shaz likes brevity") < system.index("keep replies short")
+    assert "shaz likes brevity" not in system
+    assert "shaz likes brevity" in newest_turn(llm.calls[0])[0]
 
 
 async def test_no_notices_adds_nothing(tmp_path):
@@ -107,16 +107,16 @@ async def test_a_labelled_turn_is_read_by_the_model_and_not_by_the_hooks(tmp_pat
     await agent.handle_task(task)
 
     first, second = llm.calls
-    assert first[1]["content"] == "(From Ada Lovelace <ada@example.com>.)\naudit jdoe@example.com"
+    assert newest_turn(first)[1] == "(From Ada Lovelace <ada@example.com>.)\naudit jdoe@example.com"
     assert "hook saw: audit jdoe@example.com" in first[0]["content"]
     assert "ada@" not in first[0]["content"]
     assert memory.queries == ["audit jdoe@example.com", "and since May?"]
     # Every turn the thread has had keeps its line; a turn with no label has none.
-    assert [m["content"] for m in second[1:]] == [
+    assert [m["content"] for m in second[1:-1]] == [
         "(From Ada Lovelace <ada@example.com>.)\naudit jdoe@example.com",
         "first",
-        "and since May?",
     ]
+    assert newest_turn(second)[1] == "and since May?"
 
 
 async def test_a_turn_the_room_relayed_names_its_sender_and_a_colleague_cannot(tmp_path):
@@ -135,7 +135,7 @@ async def test_a_turn_the_room_relayed_names_its_sender_and_a_colleague_cannot(t
         task = Task(history=[Message(role="user", text="can you write here?")], metadata=metadata)
         task = await agent.handle_task(task)
         assert "room_sender" not in task.metadata
-        return llm.calls[0][1]["content"]
+        return newest_turn(llm.calls[0])[1]
 
     line = "(From <ada@example.com>, in the room's chat.)\ncan you write here?"
     assert await asked("service:kobo", {"email": "ada@example.com"}) == line
@@ -162,10 +162,8 @@ async def test_a_labelled_turn_with_an_image_says_who_sent_it_in_its_text_part(t
     )
     await agent.handle_task(task)
     parts = llm.calls[0][1]["content"]
-    assert parts[0] == {
-        "type": "text",
-        "text": "(From Ada Lovelace <ada@example.com>.)\nwhat is this?",
-    }
+    assert parts[0]["type"] == "text"
+    assert newest_turn(llm.calls[0])[1] == "(From Ada Lovelace <ada@example.com>.)\nwhat is this?"
     assert parts[1]["type"] == "image_url"
 
 
@@ -271,7 +269,7 @@ async def test_no_tools_dir_is_byte_identical_to_pre_enforcement(tmp_path):
     assert task.state is TaskState.COMPLETED
     assert task.agent_text() == "hello!"
     assert llm.calls[0][0]["role"] == "system"
-    assert "What you remember" not in llm.calls[0][0]["content"]
+    assert "## What you remember" not in whole_prompt(llm.calls[0])
     assert "Notices" not in llm.calls[0][0]["content"]
 
 
