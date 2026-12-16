@@ -161,15 +161,17 @@ _RECALL_INTRO = (
 
 
 _OPENING_HEADING = re.compile(
-    r"\s*#+\s*(clock|the person speaking|what you remember|the message)\b", re.IGNORECASE
+    r"(\s*)(#+\s*(?:clock|the person speaking|what you remember|the message)[\s#:]*)",
+    re.IGNORECASE,
 )
 
 
 def _escape_headings(text: str) -> str:
-    """`text` with a backslash before any line that reads as one of the headings
-    above the newest message, so only the ones daedalus writes are headings."""
+    """`text` with a backslash before any line that is one of the headings above the
+    newest message, so only the ones daedalus writes are headings. The whole line has
+    to match: `# clock the run` is a code comment, and stays as it was (#342)."""
     return "".join(
-        f"\\{line.lstrip()}" if _OPENING_HEADING.match(line) else line
+        _OPENING_HEADING.sub(r"\1\\\2", line) if _OPENING_HEADING.fullmatch(line) else line
         for line in text.splitlines(keepends=True)
     )
 
@@ -1947,9 +1949,10 @@ class Agent:
         # every task, so they go at the top of the newest message and leave a system
         # message whose tokens can be cached (#297). Notices stay in the system message,
         # with the operator's other rules, and change it when they differ. The top of
-        # the newest message rather than the end of the system prompt, because some
-        # local servers can only go back to the start of that message: a clock anywhere
-        # in the system prompt would still cost them the whole prompt.
+        # the newest message rather than the end of the system prompt, because that is
+        # what measured better: on a llama.cpp server running Qwen4 35B a clock at the
+        # end of the system prompt reused no tokens, and one here reused everything
+        # before this message. Why the first reused nothing isn't known.
         #
         # The clock is there because the model has none of its own: without it one agent
         # said it didn't know the date and another invented one (issue #171). Read when

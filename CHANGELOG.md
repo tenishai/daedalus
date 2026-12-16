@@ -15,16 +15,19 @@ Issue and pull request numbers all refer to this repository, written in full.
 ### Changed
 
 - **The system prompt no longer holds the clock or recalled rows, so prompt caches can
-  reuse it from one task to the next** (issue #297). It held a clock timed to the second and the rows recalled for the
-  task, so no two tasks shared a cached prompt. They now open the newest user message,
-  under their own headings, and `## The message` marks where the sender's words begin; a
-  short section in the system prompt says so. They are not at the end of the system
+  reuse it from one task to the next** (issue #297). It held a clock timed to the second
+  and the rows recalled for the task, so no two tasks shared a cached prompt. They now open
+  the newest user message, under their own headings, and `## The message` marks where the
+  sender's words begin; a short section in the system prompt and the `## Rules` intro say so. They are not at the end of the system
   prompt because a llama.cpp server running Qwen4 35B reused nothing that way, and about
   2,065 of 2,430 tokens this way. A recalled row's later lines are indented, and
-  a line in a recalled row or an earlier turn that reads as one of these headings gets a
+  a line in a recalled row or an earlier turn that is one of these headings gets a
   backslash, so neither can pass for the message or for its `(From …)` line. `## Notices`
   stays in the system prompt, so a `pre_task` hook whose notices differ per task still
-  changes it.
+  changes it. The cost: on Claude routes the one cache marker is on the system prompt, so
+  the clock and the recalled rows, which used to be inside it, are now read at full price on
+  every model turn of a task. The marker that moves with the conversation (issue #296)
+  would cover them.
 
 ## [0.15.0] — 2026-12-09
 

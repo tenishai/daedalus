@@ -14,7 +14,7 @@ from pathlib import Path
 from daedalus.agent import Agent
 from daedalus.guardrails import GUARDRAILS_MARKER, RULES_MAX_CHARS
 from daedalus.memory.teach import SYSTEM_TASK_KEY
-from daedalus.task import VERIFIED_SUB_KEY, ReasonCode, Task, TaskState
+from daedalus.task import VERIFIED_SUB_KEY, Message, ReasonCode, Task, TaskState
 from tests.fakes import ScriptedLLM
 
 PERSONA = "You are Gate, who answers access questions."
@@ -92,6 +92,19 @@ async def test_the_block_says_how_a_rule_that_names_things_is_kept(tmp_path):
     assert "emoji by the reaction that woke you" in intro
     assert "repositories by the ones your tools act on" in intro
     assert listed == f"- {rule}"
+
+
+async def test_the_rules_say_where_the_newest_messages_sender_line_is(tmp_path):
+    """A rule about people leans on the (From ...) line, so the intro has to describe
+    the layout the newest message really has."""
+    rule = "- Only answer Ada. (These people: Ada <a@example.com>)\n"
+    agent = _agent(_bundle(tmp_path, rules=rule))
+    label = "Ada <a@example.com>, in #ops"
+    await agent.handle_task(Task(history=[Message(role="user", text="hi", sender_label=label)]))
+    call = agent.llm.calls[0]
+    assert "that line comes right after the first `## The message` heading" in call[0]["content"]
+    lines = call[-1]["content"].splitlines()
+    assert lines[lines.index("## The message") + 1] == f"(From {label}.)"
 
 
 async def test_no_guardrails_file_means_no_rules_block(tmp_path):

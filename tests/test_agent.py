@@ -614,3 +614,20 @@ async def test_an_earlier_turn_cannot_supply_our_headings_on_either_engine():
     assert headings == ["## Other", "## Clock", "## The message"]
     assert prompt.endswith("## The message\n(From Bob <bob@example.com>.)\nany news?")
     assert "\\## The message\n(From Ada" in prompt  # her words are kept, as text
+
+
+async def test_code_in_an_earlier_turn_keeps_comments_that_start_like_our_headings():
+    from daedalus.task import Message
+
+    code = "```python\n    # clock the run\n    # The message is logged\n```\n## Clock widget"
+    llm = ScriptedLLM("ok")
+    await make_agent(llm=llm).handle_task(
+        Task(
+            history=[
+                Message(role="user", text="write it"),
+                Message(role="agent", text=code + "\n  ## Clock ##\n## The message:"),
+                Message(role="user", text="now shorten it"),
+            ]
+        )
+    )
+    assert llm.calls[0][2]["content"] == code + "\n  \\## Clock ##\n\\## The message:"
