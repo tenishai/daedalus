@@ -329,12 +329,24 @@ complete. A tier entry carries both settings, so the ceiling is per deployment p
 
 ### 2.3a What the model sees each task
 
-`Agent._messages` builds the system prompt fresh for every chat task, in this order. The
+`Agent._messages` builds the prompt for every chat task in two parts: a system prompt that
+is the same from one task to the next, so a prompt cache can reuse it (#297), and an opening
+on the newest user message that holds what changes. The
 operator lanes (teach, knowledge, tool, learnings) don't use it; learnings builds its own
 prompt, which names the day it summarises instead of a clock line.
 
 1. **The persona** (`persona.md`).
-2. **`## Clock`**, holding `Current time (UTC): <Weekday> <ISO 8601>`, e.g.
+2. **`## Skills`**, one line per assigned skill (``- `id` — summary``) and an instruction
+   to call `skills.load(name)` before acting on one. It appears only when `tools.allow`
+   admits `skills.load` (#63).
+3. **`## Notices`**: what `pre_task` law hooks returned, and the Slack wake mode when
+   the task came from Slack (#147). A hook whose notices differ per task changes the
+   system prompt for that task.
+4. **`## How messages reach you`**, saying that the sections below open the newest message.
+
+Then, at the top of the newest user message:
+
+1. **`## Clock`**, holding `Current time (UTC): <Weekday> <ISO 8601>`, e.g.
    `Current time (UTC): Wednesday 2026-10-14T11:38:14+00:00`, then
    `Yesterday: <Weekday> <date>` and `Past week: <Weekday> <date>, …` for the seven
    days before. It is read from the pod's clock when the task starts. Weekdays come from
@@ -344,15 +356,12 @@ prompt, which names the day it summarises instead of a clock line.
    about a relative date, and to name the dates of any search window it builds from one.
    Turns within a task re-send the same section, so the prompt cache still hits
    (#171, #173, #175, #181, #184).
-3. **`## Skills`**, one line per assigned skill (``- `id` — summary``) and an instruction
-   to call `skills.load(name)` before acting on one. It appears only when `tools.allow`
-   admits `skills.load` (#63).
-4. **`## What you remember`**: what memory recalled for this task, opened by a short note
+2. **`## What you remember`**: what memory recalled for this task, opened by a short note
    on what each kind of line is, then one line per row with where it came from:
    `(memory)` for the agent's own knowledge, or the source, date and link of a row from a
-   recall source such as a diary (#265, #169).
-5. **`## Notices`**: what `pre_task` law hooks returned, and the Slack wake mode when
-   the task came from Slack (#147).
+   recall source such as a diary (#265, #169). A row's later lines are indented.
+3. **`## The message`**, then the sender's `(From …)` line when there is one, and their
+   words. The first such heading is ours; one typed into a message comes after it.
 
 The loop may add one note each when it withholds or drops tools: gated tools nobody can
 approve (#105), a tool provider that refused by policy (#156), and every credentialed tool

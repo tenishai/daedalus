@@ -243,13 +243,14 @@ def split_reasoning(text: str) -> tuple[str, str]:
 def cache_marked(messages: list[dict], model: str) -> list[dict]:
     """Anthropic prompt-cache breakpoint on the system message.
 
-    The system block (persona + recalled context + notices) plus the tool
-    schemas are the stable prefix an agent re-sends on EVERY turn of every
-    task -- live traces showed them costing ~20k tokens per turn at full
-    price. Anthropic caches everything up to a cache_control marker, and
-    the provider orders tools BEFORE system in the prefix, so one marker
-    on the system content covers both. Cache reads bill at a tenth of
-    fresh input; within a task every turn after the first hits.
+    The system block (persona, rules, skills, notices; never the clock or
+    recalled rows, #297) plus the tool schemas are the stable prefix an agent
+    re-sends on EVERY turn of every task -- live traces showed them costing
+    ~20k tokens per turn at full price. Anthropic caches everything up to a
+    cache_control marker, and the provider orders tools BEFORE system in the
+    prefix, so one marker on the system content covers both. Cache reads bill
+    at a tenth of fresh input; every turn after the first hits, and so does
+    the next task that starts before the cache entry expires.
 
     Only claude-family routes understand the marker (direct, vertex_ai/,
     bedrock/); every other model gets the messages back untouched. The

@@ -6,6 +6,25 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+### Upgrading
+
+- No bundle or config change. `## Clock`, `## The person speaking` and
+  `## What you remember` moved from the system prompt to the top of the newest user
+  message. A persona that says "the clock in your system prompt" should say "the clock".
+
+### Changed
+
+- **The system prompt is the same from one task to the next, so prompt caches can reuse
+  it** (issue #297). It held a clock timed to the second and the rows recalled for the
+  task, so no two tasks shared a cached prompt. They now open the newest user message,
+  under their own headings, and `## The message` marks where the sender's words begin; a
+  short section in the system prompt says so. They are not at the end of the system
+  prompt because a llama.cpp server running Qwen4 35B reused nothing that way, and about
+  2,065 of 2,430 tokens this way. A recalled row's later lines are indented, so
+  remembered text can't pass for the message or for its `(From …)` line. `## Notices`
+  stays in the system prompt, so a `pre_task` hook whose notices differ per task still
+  changes it.
+
 ## [0.15.0] — 2026-12-09
 
 ### Added

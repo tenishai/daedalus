@@ -8,7 +8,7 @@ from daedalus.bundle import Bundle
 from daedalus.checkpoints import SqliteCheckpoints
 from daedalus.protocols import ToolCall
 from daedalus.task import ImagePart, Message, ReasonCode, Task, TaskState
-from tests.fakes import FakeTools, ScriptedLLM
+from tests.fakes import FakeTools, ScriptedLLM, newest_turn
 from tests.test_agent import make_agent
 
 
@@ -23,7 +23,8 @@ async def test_message_with_images_becomes_multipart_content():
     sent = llm.calls[0]
     user_turn = next(m for m in sent if m["role"] == "user")
     assert isinstance(user_turn["content"], list)
-    assert user_turn["content"][0] == {"type": "text", "text": "what is this?"}
+    assert user_turn["content"][0]["type"] == "text"
+    assert newest_turn(sent)[1] == "what is this?"
     assert user_turn["content"][1] == {
         "type": "image_url",
         "image_url": {"url": "data:image/png;base64,aGVsbG8="},
@@ -38,7 +39,8 @@ async def test_message_without_images_stays_a_plain_string():
 
     sent = llm.calls[0]
     user_turn = next(m for m in sent if m["role"] == "user")
-    assert user_turn["content"] == "no pictures here"
+    assert isinstance(user_turn["content"], str)
+    assert newest_turn(sent)[1] == "no pictures here"
 
 
 async def test_two_images_produce_two_image_parts_in_order():

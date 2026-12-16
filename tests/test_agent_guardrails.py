@@ -60,7 +60,7 @@ async def test_rules_land_right_after_the_persona_in_file_order(tmp_path):
     system = await _system_prompt(_agent(_bundle(tmp_path, rules=rules)))
 
     assert system.startswith(PERSONA)
-    block = system[system.index("## Rules") : system.index("## Clock")]
+    block = system[system.index("## Rules") : system.index("## How messages reach you")]
     assert block.splitlines()[2:5] == [
         "- Never change access without an approved ticket.",
         "- Answer only in the request thread.",

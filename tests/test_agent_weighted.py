@@ -6,11 +6,11 @@ real store returns is pinned in test_memory_weighted.py.
 
 import pytest
 
-from daedalus.agent import Agent
+from daedalus.agent import _MESSAGE_NOTE, Agent
 from daedalus.bundle import Bundle
 from daedalus.memory import reading
 from daedalus.task import VERIFIED_SUB_KEY, Message, Task
-from tests.fakes import ScriptedLLM
+from tests.fakes import ScriptedLLM, whole_prompt
 
 DAY = "2026-11-03"
 
@@ -50,7 +50,7 @@ async def system_prompt(tmp_path, store, task=None, **kwargs) -> str:
     await agent.handle_task(
         task or Task(history=[Message(role="user", text="how is the queue?", sender="U1")])
     )
-    return llm.calls[0][0]["content"]
+    return whole_prompt(llm.calls[0])
 
 
 async def test_kept_rows_are_in_the_prompt_whatever_the_message_asks(tmp_path):
@@ -65,8 +65,8 @@ async def test_kept_rows_are_in_the_prompt_whatever_the_message_asks(tmp_path):
     assert store.asked == [("how is the queue?", "U1")]
     always = system.index(reading.ALWAYS_HEADING)
     assert "- The freeze starts Thursday at 5pm. (from U1)" in system
-    # What is always kept sits above the clock, with the part of the prompt that
-    # is the same from one task to the next; the rest follows it.
+    # What is always kept is in the system prompt, the part that is the same from
+    # one task to the next; the clock and the rest open the newest message.
     assert always < system.index("## Clock") < system.index(reading.PERSON_HEADING)
     assert "the person who sent the newest message is `U1`" in system
     assert "- (2026-11-03) Likes hiking." in system
@@ -99,7 +99,9 @@ async def test_the_memory_part_is_the_same_size_for_a_thousand_rows_and_ten_thou
     memory = big[big.index(reading.ALWAYS_HEADING) :]
     ceilings = reading.ALWAYS_CHARS + reading.PERSON_CHARS + reading.SEARCH_CHARS
     # The rows fit their ceilings; the intros, the clock and the headings are the rest.
-    assert len(memory) < ceilings + 2_500
+    # The fixed note on how messages open (#297) is not memory.
+    assert _MESSAGE_NOTE in memory
+    assert len(memory) - len(_MESSAGE_NOTE) < ceilings + 2_500
     # A row that was cut says so.
     assert memory.count(reading.CLIPPED) == 3
     assert reading.clip("d" * 500, 100).endswith(reading.CLIPPED)
