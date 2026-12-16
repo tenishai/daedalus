@@ -329,10 +329,12 @@ complete. A tier entry carries both settings, so the ceiling is per deployment p
 
 ### 2.3a What the model sees each task
 
-`Agent._messages` builds the prompt for every chat task in two parts: a system prompt that
-is the same from one task to the next, so a prompt cache can reuse it (#297), and an opening
-on the newest user message that holds what changes. The operator lanes (teach, knowledge,
-tool, learnings) don't use it; learnings builds its own prompt, which names the day it summarises instead of a clock line.
+`Agent._messages` builds the prompt for every chat task in two parts: a system prompt
+without the clock or recalled rows, so a prompt cache can reuse it for the next task (#297),
+and an opening on the newest user message that holds them. With no user message in the
+history, the opening goes in the system prompt. The operator lanes (teach, knowledge, tool,
+learnings) don't use it; learnings builds its own prompt, which names the day it summarises
+instead of a clock line.
 
 1. **The persona** (`persona.md`), then the owners' `## Rules` when there are any, and
    with `memory.weighted` `## What you always keep in mind` (#315).

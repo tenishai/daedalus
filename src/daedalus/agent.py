@@ -130,9 +130,9 @@ _CLOCK_HEADING = "## Clock"
 # with a date and a file anchor, and must never be spoken as the agent's own).
 _RECALL_HEADING = "## What you remember"
 # The newest message opens with what changes from task to task (the clock, the person
-# speaking, recalled rows), then this heading, then what the sender sent. The system
-# prompt stays byte-identical between tasks, so a provider's prompt cache, or a local
-# server's, can reuse it (issue #297). The note is in the system prompt: the first such
+# speaking, recalled rows), then this heading, then what the sender sent. With those
+# out of the system prompt, a provider's prompt cache, or a local server's, can reuse
+# it for the next task (issue #297). The note is in the system prompt: the first such
 # heading is ours, so one typed into a message proves nothing. `_escape_headings` keeps
 # that true where other text comes before ours: recalled rows, and earlier turns, which
 # the claude-code engine writes out in the same prompt.
@@ -1943,11 +1943,13 @@ class Agent:
         notices: list[str] | None = None,
         kept: dict | None = None,
     ) -> list[dict]:
-        # Two parts. The system message holds only what is the same from one task to the
-        # next, so its tokens are cached (#297). What changes goes at the top of the
-        # newest message: some local servers can only go back to the start of that
-        # message, so a clock at the end of the system prompt would still cost them
-        # the whole prompt.
+        # Two parts. The clock, the person speaking and recalled rows differ for nearly
+        # every task, so they go at the top of the newest message and leave a system
+        # message whose tokens can be cached (#297). Notices stay in the system message,
+        # with the operator's other rules, and change it when they differ. The top of
+        # the newest message rather than the end of the system prompt, because some
+        # local servers can only go back to the start of that message: a clock anywhere
+        # in the system prompt would still cost them the whole prompt.
         #
         # The clock is there because the model has none of its own: without it one agent
         # said it didn't know the date and another invented one (issue #171). Read when

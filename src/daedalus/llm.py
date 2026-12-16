@@ -243,8 +243,8 @@ def split_reasoning(text: str) -> tuple[str, str]:
 def cache_marked(messages: list[dict], model: str) -> list[dict]:
     """Anthropic prompt-cache breakpoint on the system message.
 
-    The system block (what Agent._messages puts in the system prompt: never
-    the clock, the person speaking or recalled rows, #297) plus the tool
+    The system block (what Agent._messages puts in the system prompt; the
+    clock and recalled rows open the newest user message, #297) plus the tool
     schemas are the stable prefix an agent re-sends on EVERY turn of every
     task -- live traces showed them costing ~20k tokens per turn at full
     price. Anthropic caches everything up to a cache_control marker, and the

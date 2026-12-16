@@ -14,8 +14,8 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ### Changed
 
-- **The system prompt is the same from one task to the next, so prompt caches can reuse
-  it** (issue #297). It held a clock timed to the second and the rows recalled for the
+- **The system prompt no longer holds the clock or recalled rows, so prompt caches can
+  reuse it from one task to the next** (issue #297). It held a clock timed to the second and the rows recalled for the
   task, so no two tasks shared a cached prompt. They now open the newest user message,
   under their own headings, and `## The message` marks where the sender's words begin; a
   short section in the system prompt says so. They are not at the end of the system
