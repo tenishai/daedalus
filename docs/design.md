@@ -331,11 +331,11 @@ complete. A tier entry carries both settings, so the ceiling is per deployment p
 
 `Agent._messages` builds the prompt for every chat task in two parts: a system prompt that
 is the same from one task to the next, so a prompt cache can reuse it (#297), and an opening
-on the newest user message that holds what changes. The
-operator lanes (teach, knowledge, tool, learnings) don't use it; learnings builds its own
-prompt, which names the day it summarises instead of a clock line.
+on the newest user message that holds what changes. The operator lanes (teach, knowledge,
+tool, learnings) don't use it; learnings builds its own prompt, which names the day it summarises instead of a clock line.
 
-1. **The persona** (`persona.md`).
+1. **The persona** (`persona.md`), then the owners' `## Rules` when there are any, and
+   with `memory.weighted` `## What you always keep in mind` (#315).
 2. **`## Skills`**, one line per assigned skill (``- `id` — summary``) and an instruction
    to call `skills.load(name)` before acting on one. It appears only when `tools.allow`
    admits `skills.load` (#63).
