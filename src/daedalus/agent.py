@@ -959,7 +959,9 @@ class Agent:
 
             providers.append(
                 GatewayToolProvider(
-                    spec.gateway.url, token_file=spec.gateway.token_file, token_env=spec.gateway.token_env
+                    spec.gateway.url,
+                    token_file=spec.gateway.token_file,
+                    token_env=spec.gateway.token_env,
                 )
             )
 
