@@ -72,6 +72,13 @@ async def test_a_gateway_that_does_not_know_the_agent_drops_out_of_the_turn(toke
         await provider.tools()
 
 
+async def test_a_gateway_that_does_not_answer_takes_only_its_own_tools_out_of_the_turn(token_file):
+    """A gateway that errors (one with no server connected answers its first
+    hello with a 500) offers nothing this turn; the agent is not silenced."""
+    provider = GatewayToolProvider("http://gateway/mcp", token_file=token_file, client=_gateway([], status=500))
+    assert await provider.tools() == []
+
+
 async def test_a_token_file_that_is_not_there_says_the_wiring_is_incomplete(tmp_path):
     provider = GatewayToolProvider("http://gateway/mcp", token_file=str(tmp_path / "missing"), client=_gateway([]))
     with pytest.raises(RuntimeError, match="the deploy wiring is incomplete"):

@@ -24,11 +24,14 @@ What this provider does that the gateway does not:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 import unicodedata
 
 from daedalus.protocols import ToolCallBlocked, ToolProviderRefused, ToolResult
+
+log = logging.getLogger(__name__)
 
 PROTOCOL_VERSION = "2025-06-18"
 
@@ -85,6 +88,11 @@ def _text_of(content: list) -> str:
     return "\n".join(parts)
 
 
+class WiringIncomplete(RuntimeError):
+    """This agent was deployed without what it needs to sign in to the gateway.
+    Not an outage: nothing will change until the deploy is fixed, so it is said."""
+
+
 class GatewayError(RuntimeError):
     """The gateway answered with a JSON-RPC error."""
 
@@ -114,7 +122,7 @@ class GatewayToolProvider:
                 with open(self.token_file) as fh:
                     return fh.read().strip()
             except OSError as exc:
-                raise RuntimeError(
+                raise WiringIncomplete(
                     f"the tool gateway needs my identity token and {self.token_file} "
                     f"cannot be read ({exc}) -- the deploy wiring is incomplete"
                 ) from exc
@@ -217,10 +225,16 @@ class GatewayToolProvider:
             listed = await self._rpc("tools/list", {})
         except GatewayError as exc:
             raise ToolProviderRefused(f"the tool gateway at {self.url} refused the listing: {exc.message}") from exc
-        except ToolProviderRefused:
+        except (ToolProviderRefused, WiringIncomplete):
             raise
         except Exception as exc:
-            raise RuntimeError(f"the tool gateway at {self.url} is unreachable ({exc})") from exc
+            # A gateway that does not answer takes its own tools out of this turn and
+            # nothing else: the agent still answers with what it has, and the next
+            # turn asks again. (A gateway with no server connected to it at all can
+            # answer its first hello with an error; that is not a reason to go silent.)
+            log.warning("the tool gateway at %s did not answer, so its tools are left out of this turn: %s", self.url, exc)
+            self._names = {}
+            return []
         self._names = {}
         specs = []
         for tool in listed.get("tools") or []:
