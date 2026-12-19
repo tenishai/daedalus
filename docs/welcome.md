@@ -124,7 +124,7 @@ brokers), `cloudtrail` (needs the `aws` extra), `slack_read`, and `liminal.url` 
 liminal is not the primary. A `kind: slack` transport block adds `slack.post_message`,
 `slack.offer_choices`, `slack.pins` and `slack.bookmarks` once the bot token is set. `audit_trace` adds one tool, `audit.trace`, that runs an
 access-provenance audit in a fixed order over the agent's own `cloudtrail`, `slack_read`
-and gateway issue-tracker tools; it needs those two blocks on.
+and gateway issue-tracker tools; it needs those two blocks on. `tools.gateway.url` adds a tool gateway that speaks plain MCP (agentgateway, or any other): the agent signs in with its own identity token, read from `tools.gateway.token_file`, and the gateway decides which tools it may list and call. Reach for it when: the tools and their credentials live behind a gateway that is not liminal. It needs no extra, and if the gateway does not answer the agent starts with its other tools.
 
 `tools.allow` is the ceiling: fnmatch patterns, and an empty list means no tools at all.
 

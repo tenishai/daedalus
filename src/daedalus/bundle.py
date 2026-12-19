@@ -272,6 +272,18 @@ class LiminalSpec(_WarnExtra):
     exchange_url: str | None = None
 
 
+class GatewaySpec(_WarnExtra):
+    """A tool gateway that speaks plain MCP (`daedalus.tools.gateway`). A
+    SIDECAR block like `liminal`: its tools stack beside the primary provider.
+    The agent signs in with its own identity token, read from `token_file`
+    (the pod's service-account token for the gateway's audience, which the
+    platform keeps fresh) or from `token_env`; with neither it sends none."""
+
+    url: str | None = None  # the gateway's MCP address, e.g. http://gateway:3000/mcp
+    token_file: str | None = None
+    token_env: str | None = None
+
+
 class ColleaguesSpec(_WarnExtra):
     url: str | None = None  # switchboard directory base URL
     token_env: str | None = None  # env var holding the bearer token; unset/empty = degraded
@@ -471,6 +483,7 @@ class ToolsSpec(_WarnExtra):
     provider: Literal["none", "mcp", "liminal", "colleagues"] = "none"
     servers: list[dict] = Field(default_factory=list)
     liminal: LiminalSpec = Field(default_factory=LiminalSpec)
+    gateway: GatewaySpec = Field(default_factory=GatewaySpec)
     colleagues: ColleaguesSpec = Field(default_factory=ColleaguesSpec)
     github: GitHubSpec = Field(default_factory=GitHubSpec)
     cloudtrail: CloudTrailSpec = Field(default_factory=CloudTrailSpec)

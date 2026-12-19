@@ -952,6 +952,19 @@ class Agent:
                 )
             )
 
+        # A tool gateway that speaks plain MCP: the agent signs in with its
+        # own identity token and the gateway decides what it may list and call.
+        if spec.gateway.url:
+            from daedalus.tools.gateway import GatewayToolProvider
+
+            providers.append(
+                GatewayToolProvider(
+                    spec.gateway.url,
+                    token_file=spec.gateway.token_file,
+                    token_env=spec.gateway.token_env,
+                )
+            )
+
         if not providers:
             return NoTools()
         if len(providers) == 1:

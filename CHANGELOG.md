@@ -6,6 +6,21 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+### Added
+
+- **`tools.gateway`, a tool provider for any gateway that speaks plain MCP.** Set
+  `tools.gateway.url` to the gateway's MCP address and `tools.gateway.token_file` to the file
+  the platform keeps the agent's identity token in (a service-account token made for the
+  gateway's audience), or `token_env` for a token in the environment. It stacks beside the
+  primary provider like the other sidecar blocks and needs no extra: the calls are plain
+  JSON-RPC over HTTP. A gateway that fronts several servers names a tool `<server>_<tool>`;
+  the runtime shows it as `server.tool`, so `tools.allow` patterns read the same as for every
+  other provider. What a server returns reaches the model as untrusted data, in the same
+  envelope the liminal provider uses. A tool the gateway does not show this agent reads as
+  blocked, not broken. A gateway that does not answer when the agent starts costs the agent
+  that gateway's tools and nothing else, with a warning in the log; a token file that is
+  named and missing stops the start, since that is a wiring mistake.
+
 ### Upgrading
 
 - No bundle or config change. `## Clock`, `## The person speaking` and
