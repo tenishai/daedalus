@@ -26,7 +26,7 @@ def home(tmp_path, monkeypatch):
     (tmp_path / "config.yaml").write_text("standalone: true\n")
     from techne.core.database import init_db
 
-    init_db(tmp_path / "techne.db")
+    init_db(tmp_path / "techne.db").close()
     return tmp_path
 
 

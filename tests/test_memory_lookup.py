@@ -19,7 +19,7 @@ def store(tmp_path, monkeypatch):
     (tmp_path / "config.yaml").write_text("standalone: true\n")
     from techne.core.database import init_db
 
-    init_db(tmp_path / "techne.db")
+    init_db(tmp_path / "techne.db").close()
     return TechneMemoryStore(home=tmp_path, use_vectors=False)
 
 
