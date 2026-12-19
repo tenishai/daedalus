@@ -176,7 +176,7 @@ async def test_techne_store_round_trip(tmp_path, monkeypatch):
     from techne.core.database import init_db
 
     db_path = tmp_path / "techne.db"
-    init_db(db_path)
+    init_db(db_path).close()
     store = TechneMemoryStore(db_path=db_path)
     await store.commit("spark5 exports PYTHONPATH globally; always env -u PYTHONPATH")
     recalled = await store.recall("PYTHONPATH venv problem")
@@ -194,7 +194,7 @@ async def test_techne_recall_returns_full_content_past_search_clip(tmp_path):
     from daedalus.memory.techne import TechneMemoryStore
 
     db_path = tmp_path / "techne.db"
-    init_db(db_path)
+    init_db(db_path).close()
     store = TechneMemoryStore(db_path=db_path)
     procedure = "## Skill: long-procedure\n\nzephyr calibration steps.\n" + ("step\n" * 300)
     assert len(procedure) > 500

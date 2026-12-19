@@ -6,6 +6,16 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The test suite passes with techne 0.21.0.** That version keeps a lock file open for as long
+  as a database connection lives. Twelve tests opened the memory database with `init_db` and
+  dropped the connection without closing it, so the file was closed by the garbage collector
+  during a later test, one that counts every resource warning. The full suite has failed on
+  main since 0.21.0 came out, and it stopped the 0.16.0 release build before anything was
+  published. The tests now close what they open. Nothing in the runtime changed: the seeder
+  already closed its connection.
+
 ## [0.16.0] — 2026-12-19
 
 ### Added

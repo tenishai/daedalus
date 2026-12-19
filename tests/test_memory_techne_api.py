@@ -51,7 +51,7 @@ def home(tmp_path, monkeypatch):
     )
     from techne.core.database import init_db
 
-    init_db(tmp_path / "techne.db")
+    init_db(tmp_path / "techne.db").close()
     return tmp_path
 
 
