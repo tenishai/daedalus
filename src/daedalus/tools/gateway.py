@@ -84,7 +84,11 @@ def _text_of(content: list) -> str:
             uri, mime = resource.get("uri") or "", resource.get("mimeType") or ""
             head = f"[resource {uri}" + (f" ({mime})" if mime else "") + "]"
             body = resource.get("text")
-            parts.append(f"{head}\n{_strip_hidden(body)}" if isinstance(body, str) else f"{head} binary, not shown")
+            parts.append(
+                f"{head}\n{_strip_hidden(body)}"
+                if isinstance(body, str)
+                else f"{head} binary, not shown"
+            )
     return "\n".join(parts)
 
 
@@ -103,7 +107,9 @@ class GatewayError(RuntimeError):
 
 
 class GatewayToolProvider:
-    def __init__(self, url: str, token_file: str | None = None, token_env: str | None = None, client=None):
+    def __init__(
+        self, url: str, token_file: str | None = None, token_env: str | None = None, client=None
+    ):
         self.url = url
         self.token_file = token_file
         self.token_env = token_env
@@ -136,7 +142,10 @@ class GatewayToolProvider:
         return self._client
 
     def _headers(self) -> dict[str, str]:
-        headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+        headers = {
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+        }
         bearer = self._bearer()
         if bearer:
             headers["Authorization"] = f"Bearer {bearer}"
@@ -179,8 +188,11 @@ class GatewayToolProvider:
     async def _open(self) -> None:
         response, wanted = await self._post(
             "initialize",
-            {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
-             "clientInfo": {"name": "daedalus", "version": "1"}},
+            {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "daedalus", "version": "1"},
+            },
         )
         if response.status_code in (401, 403):
             raise ToolProviderRefused(
@@ -188,7 +200,9 @@ class GatewayToolProvider:
                 f"(HTTP {response.status_code})"
             )
         if response.status_code >= 400:
-            raise RuntimeError(f"the tool gateway at {self.url} answered HTTP {response.status_code} to initialize")
+            raise RuntimeError(
+                f"the tool gateway at {self.url} answered HTTP {response.status_code} to initialize"
+            )
         self._session = response.headers.get("mcp-session-id")
         self._answer(response, wanted)
         await self._post("notifications/initialized", None, notify=True)
@@ -207,14 +221,21 @@ class GatewayToolProvider:
                     f"(HTTP {response.status_code})"
                 )
             error = answer.get("error")
-            if response.status_code == 404 or (error and "session" in str(error.get("message", "")).lower()):
+            if response.status_code == 404 or (
+                error and "session" in str(error.get("message", "")).lower()
+            ):
                 self._session = None
                 if attempt == 1:
                     continue
             if error:
-                raise GatewayError(error.get("code"), str(error.get("message") or "the gateway refused"))
+                raise GatewayError(
+                    error.get("code"), str(error.get("message") or "the gateway refused")
+                )
             if response.status_code >= 400:
-                raise RuntimeError(f"the tool gateway at {self.url} answered HTTP {response.status_code} to {method}")
+                raise RuntimeError(
+                    f"the tool gateway at {self.url} answered "
+                    f"HTTP {response.status_code} to {method}"
+                )
             return answer.get("result") or {}
         raise RuntimeError(f"the tool gateway at {self.url} keeps dropping the session")
 
@@ -224,7 +245,9 @@ class GatewayToolProvider:
         try:
             listed = await self._rpc("tools/list", {})
         except GatewayError as exc:
-            raise ToolProviderRefused(f"the tool gateway at {self.url} refused the listing: {exc.message}") from exc
+            raise ToolProviderRefused(
+                f"the tool gateway at {self.url} refused the listing: {exc.message}"
+            ) from exc
         except (ToolProviderRefused, WiringIncomplete):
             raise
         except Exception as exc:
@@ -232,7 +255,11 @@ class GatewayToolProvider:
             # nothing else: the agent still answers with what it has, and the next
             # turn asks again. (A gateway with no server connected to it at all can
             # answer its first hello with an error; that is not a reason to go silent.)
-            log.warning("the tool gateway at %s did not answer, so its tools are left out of this turn: %s", self.url, exc)
+            log.warning(
+                "the tool gateway at %s did not answer, so its tools are left out of this turn: %s",
+                self.url,
+                exc,
+            )
             self._names = {}
             return []
         self._names = {}
@@ -242,11 +269,13 @@ class GatewayToolProvider:
             if not name:
                 continue
             self._names[name] = tool["name"]
-            specs.append({
-                "name": name,
-                "description": tool.get("description") or "",
-                "parameters": tool.get("inputSchema") or {"type": "object", "properties": {}},
-            })
+            specs.append(
+                {
+                    "name": name,
+                    "description": tool.get("description") or "",
+                    "parameters": tool.get("inputSchema") or {"type": "object", "properties": {}},
+                }
+            )
         return specs
 
     async def call(self, name: str, payload: dict) -> str:
@@ -259,7 +288,8 @@ class GatewayToolProvider:
             return ToolResult(refusal, "blocked")
         try:
             result = await self._rpc(
-                "tools/call", {"name": self._names.get(name) or gateway_name(name), "arguments": payload or {}}
+                "tools/call",
+                {"name": self._names.get(name) or gateway_name(name), "arguments": payload or {}},
             )
         except GatewayError as exc:
             if exc.code in _BLOCKED_CODES:
@@ -274,7 +304,13 @@ class GatewayToolProvider:
         target = name.partition(".")[0]
         nonce = secrets.token_hex(8)
         body = text or _EMPTY_NOTICE.format(target=target)
-        framed = "\n".join((_RESULT_OPEN.format(nonce=nonce, target=target), body, _RESULT_CLOSE.format(nonce=nonce)))
+        framed = "\n".join(
+            (
+                _RESULT_OPEN.format(nonce=nonce, target=target),
+                body,
+                _RESULT_CLOSE.format(nonce=nonce),
+            )
+        )
         return ToolResult(framed, "ok" if text else "empty")
 
     async def aclose(self) -> None:
