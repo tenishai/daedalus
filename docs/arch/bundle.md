@@ -2,7 +2,7 @@
 card: arch-card:daedalus-bundle
 updated: 2026-12-19
 anchor: src/daedalus/bundle.py sha=23ab2cbb6e9d318773a393aad30c0877cd382ecd
-anchor: docs/bundle.schema.json sha=4dc1d4dc0a60081fee71dee11f6e2270b2078dd9
+anchor: docs/bundle.schema.json sha=d27a915df4c3e91a888c49cc458c80fc44f6b22f
 ---
 # bundle — agent.yaml schema and the bundle directory
 

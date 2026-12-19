@@ -6,6 +6,11 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+## [0.16.1] — 2026-12-19
+
+The first published version that carries what is listed under 0.16.0 below: `tools.gateway` and the
+system prompt that stays the same between tasks. 0.16.0 was tagged and never published.
+
 ### Fixed
 
 - **The test suite passes with techne 0.21.0.** That version keeps a lock file open for as long
