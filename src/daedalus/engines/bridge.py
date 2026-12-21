@@ -156,10 +156,13 @@ class ToolBridge:
             return {"behavior": "allow", "updatedInput": tool_input}
         if self.turn.approve is None:
             refusal = f"{tool_name}: nobody can approve it in this run"
-            return {"behavior": "deny", "message": refusal}
-        refusal = await self.turn.approve(tool_name, tool_input)
-        if refusal is None:
-            return {"behavior": "allow", "updatedInput": tool_input}
+        else:
+            refusal = await self.turn.approve(tool_name, tool_input)
+            if refusal is None:
+                return {"behavior": "allow", "updatedInput": tool_input}
+        # Traced like the Claude Code engine's can_use_tool does, so the run record
+        # counts the call as blocked, not error or unknown (issue 274).
+        self.turn.emit("permission_denied", name=tool_name)
         return {"behavior": "deny", "message": refusal}
 
     # -- lifecycle -----------------------------------------------------------
