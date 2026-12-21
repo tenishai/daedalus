@@ -1082,8 +1082,8 @@ class Agent:
         )
         # A BACKGROUND TASK SPAWNED BELOW THIS LINE INHERITS THE CONTEXT,
         # because asyncio.create_task copies it (#40 r1 Nit, daedalus#42): the
-        # delegation depth, current_context_id, the event context and the run
-        # recorder. _start_revision_pass, the one spawner reachable from here
+        # delegation depth, current_context_id and the event context (the run
+        # recorder is set only further down). _start_revision_pass, the one spawner reachable from here
         # (_handle_teach and _handle_knowledge), therefore starts its pass in an
         # empty contextvars.Context(), so the pass is a fresh chain at depth 1
         # whose events carry no task context. Any new spawn from this path must
@@ -2325,7 +2325,7 @@ class Agent:
 
         # A fresh, empty context: create_task would copy the caller's, and a pass
         # started inside handle_task would inherit that task's delegation depth,
-        # context id, recorder and event context (issue 42). The pass is its own
+        # context id and event context (issue 42). The pass is its own
         # chain: its ask starts at depth 1 and its events carry no task context.
         return asyncio.create_task(_pass(), context=contextvars.Context())
 
