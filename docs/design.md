@@ -151,7 +151,11 @@ engine:                                 # used with --engine claude-code (§2.3b
     # daedalus started in (#242)
   pi:                                   # used with --engine pi
     provider: gateway                   # a provider in pi's models.json
-    builtin_tools: [read, bash]         # pi built-ins, each gated as pi.<tool>; default none
+    builtin_tools: [read, bash]         # pi built-ins, each gated as pi.<tool>; default none.
+                                        # A listed built-in no gate matches runs unasked;
+                                        # one not listed is refused, gate or no gate.
+                                        # pi's commands see daedalus's environment
+                                        # (minus the bridge token): keep secrets out of it.
     on_denied: continue                 # continue | stop, when a gate denies a built-in
     # binary, model, agent_dir, cwd: optional; unset = `pi` on PATH, model.id, the
     # operator's ~/.pi/agent, and the directory daedalus started in

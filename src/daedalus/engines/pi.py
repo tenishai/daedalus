@@ -203,13 +203,15 @@ class PiEngine:
                     env.update(DAEDALUS_PI_MCP_URL=bridge.url, DAEDALUS_PI_MCP_TOKEN=bridge.token,
                                DAEDALUS_PI_MCP_NAME=bridge.server_name)
                 return await self._drive(turn, cmd, env, prompt, canonical,
-                                         bridge.server_name if bridge else None)
+                                         bridge.server_name if bridge else None,
+                                         offered=frozenset(builtins))
         finally:
             if bridge is not None:
                 await bridge.__aexit__(None, None, None)
 
     async def _drive(self, turn: EngineTurn, cmd: list[str], env: dict, prompt: str,
-                     canonical: dict[str, str], server: str | None) -> Task:
+                     canonical: dict[str, str], server: str | None, *,
+                     offered: frozenset[str] = frozenset()) -> Task:
         task = turn.task
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -257,7 +259,7 @@ class PiEngine:
                 asked = {}
             tool = str(asked.get("tool", ""))
             tool_input = asked.get("input") if isinstance(asked.get("input"), dict) else {}
-            answer = await self._decide(turn, run, tool, tool_input, own, canonical)
+            answer = await self._decide(turn, run, tool, tool_input, own, canonical, offered)
             await send({"type": "extension_ui_response", "id": request["id"], "value": answer})
             if run.question is not None or run.stopped is not None:
                 await abort()
@@ -330,8 +332,14 @@ class PiEngine:
         return self._reply(turn, run, stderr, proc.returncode)
 
     async def _decide(self, turn: EngineTurn, run: _Run, tool: str, tool_input: dict,
-                      own: str | None, canonical: dict[str, str]) -> str:
-        """The answer to one held call: "allow", or "deny: <reason>"."""
+                      own: str | None, canonical: dict[str, str],
+                      offered: frozenset[str] = frozenset()) -> str:
+        """The answer to one held call: "allow", or "deny: <reason>".
+
+        Only what this engine offered can be allowed: our own server's tools, and the
+        built-ins it passed in --tools. Anything else (a name it can't read, a built-in
+        it didn't offer, another MCP server's tool) is refused here, without asking a
+        gate, so the answer doesn't depend on pi honouring --tools."""
         if run.question is not None:
             return f"deny: {_ENDING}"
         if run.stopped is not None or run.over_steps:
@@ -350,6 +358,10 @@ class PiEngine:
                 turn.emit("tool_call", name=ASK_TOOL, arguments={"question": question})
                 return f"deny: {_ENDING}"
             return "allow"  # one of ours: call_tool gates it on the call
+        if tool not in offered:
+            label = f"pi.{tool}" if tool else "pi.<unreadable>"
+            turn.emit("permission_denied", name=label)
+            return f"deny: {label} was not offered to this agent"
         named = f"pi.{tool}"
         if turn.approve is None:
             refusal = f"{named}: nobody can approve it in this run"

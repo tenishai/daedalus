@@ -269,10 +269,10 @@ def _naming_ours(engine: PiEngine) -> PiEngine:
     OURS__ placeholders once the engine has chosen it."""
     real_drive = engine._drive
 
-    async def drive(turn, cmd, env, prompt, canonical, server):
+    async def drive(turn, cmd, env, prompt, canonical, server, **kw):
         own = "mcp__" + server.replace("-", "_") + "__"
         env = {**env, "FAKE_PI_SCRIPT": env["FAKE_PI_SCRIPT"].replace("OURS__", own)}
-        return await real_drive(turn, cmd, env, prompt, canonical, server)
+        return await real_drive(turn, cmd, env, prompt, canonical, server, **kw)
 
     engine._drive = drive
     return engine
@@ -297,7 +297,7 @@ async def test_our_tool_is_allowed_at_the_hold_and_gated_by_call_tool(tmp_path, 
 
 
 @needs_bridge
-async def test_a_tool_that_only_looks_like_ours_goes_to_the_gates(tmp_path, monkeypatch):
+async def test_a_tool_that_only_looks_like_ours_is_refused(tmp_path, monkeypatch):
     # Same length as a real per-run server name, so a prefix check alone would pass it.
     lookalike = "mcp__daedalus_0000000000000000__files__read"
     binary = _fake_pi(tmp_path, [{"call": lookalike}, {"say": "x"}], monkeypatch)
@@ -305,10 +305,55 @@ async def test_a_tool_that_only_looks_like_ours_goes_to_the_gates(tmp_path, monk
 
     async def approve(name, arguments):
         asked.append(name)
-        return "blocked"
+        return None  # a gate that allows everything must not be reached
 
     await _engine(binary).run(_turn(tmp_path, tools=(READ_SPEC,), approve=approve))
-    assert asked == ["pi.mcp__daedalus_0000000000000000__files__read"]
+    assert asked == []
+    assert not any("ran" in r for r in _log(tmp_path))
+
+
+# -- the hold refuses what the engine didn't offer (review on PR 348) --------------
+
+
+@pytest.mark.parametrize("tool", ["", "write", "mcp__other__thing"])
+async def test_the_hold_refuses_anything_not_offered(tmp_path, monkeypatch, tool):
+    binary = _fake_pi(tmp_path, [{"call": tool}, {"say": "x"}], monkeypatch)
+    asked, events = [], []
+
+    async def approve(name, arguments):
+        asked.append(name)
+        return None  # allow-all: the refusal must come from the engine, not a gate
+
+    await _engine(binary, builtin_tools=["bash"]).run(
+        _turn(tmp_path, approve=approve, events=events))
+    log = _log(tmp_path)
+    assert asked == []
+    assert not any("ran" in r for r in log)
+    label = f"pi.{tool}" if tool else "pi.<unreadable>"
+    assert {"result": tool, "text": f"{label} was not offered to this agent",
+            "isError": True} in log
+    assert ("permission_denied", {"name": label}) in events
+
+
+async def test_an_offered_gated_builtin_still_goes_to_the_gate(tmp_path, monkeypatch):
+    binary = _fake_pi(tmp_path, [{"call": "bash"}, {"say": "x"}], monkeypatch)
+    asked = []
+
+    async def approve(name, arguments):
+        asked.append(name)
+        return "no"
+
+    await _engine(binary, builtin_tools=["bash"]).run(_turn(tmp_path, approve=approve))
+    assert asked == ["pi.bash"]
+    assert not any("ran" in r for r in _log(tmp_path))
+
+
+async def test_a_withheld_builtin_asked_for_anyway_is_refused(tmp_path, monkeypatch):
+    binary = _fake_pi(tmp_path, [{"call": "bash"}, {"say": "x"}], monkeypatch)
+    await _engine(binary, builtin_tools=["bash", "read"]).run(
+        _turn(tmp_path, approve=None, withheld=lambda name: name == "pi.bash"))
+    assert {"result": "bash", "text": "pi.bash was not offered to this agent",
+            "isError": True} in _log(tmp_path)
 
 
 @needs_bridge
