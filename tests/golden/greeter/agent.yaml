@@ -9,6 +9,7 @@ model:
     mode: auto            # on top of max_tokens; off: ask the route not to think
     budget_tokens: 2048
   request_timeout: 60     # seconds per model call (#201; default 120)
+  cache: auto             # prompt-cache markers: auto (a Claude model id), on, off
   budget:
     per_task_tokens: 50000
 

@@ -6,6 +6,54 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+### Added
+
+- **`model.cache`: whether a request carries prompt-cache markers** (`auto`, `on` or `off`;
+  litellm engine only). `auto` is the default and what a bundle with no key gets: markers
+  when the model id has `claude` in it, as before. `on` sends them whatever the id says,
+  for a model reached through a gateway whose label does not name it. `off` sends none.
+  A bare `on` or `off` in YAML is read as the word.
+- **Each `usage` event says what the opening of the request was.** `prefix_hash` is the
+  first 16 hex digits of a SHA-256 over the tool definitions as sent and the stable part
+  of the system prompt; `tools_chars`, `stable_chars` and `volatile_chars` are the sizes
+  in characters of the tool definitions, that stable part and the rest of the system
+  prompt. The event holds no prompt text. Two model calls with the same hash sent the
+  same opening, so a call between them that read nothing from the cache was not caused
+  by the prompt; a different hash says the opening changed, and the sizes say which part.
+  The events are on the trace stream (`/events`, `on_event`); the `-v` printer still
+  prints one line per task and not these.
+
+### Upgrading
+
+- No bundle or config change. With `memory.weighted`, `## What you always keep in mind`
+  now comes after `## Skills` in the system prompt instead of before it. A model sees its
+  tools in name order, not in the order the providers listed them. A reader of `usage`
+  events sees four new fields.
+
+### Changed
+
+- **The system prompt opens with a block that stays the same from task to task, and a
+  request carries three cache markers instead of one** (issue #296). The persona, the
+  owners' rules and the skills index come first, and nothing in them changes until the
+  bundle does or the owners replace the rules. What the agent always keeps in mind, the
+  Notices and the note on how messages open come after. Before, the rows the agent
+  always keeps in mind sat ahead of the skills index, and the Notices sat ahead of the
+  one marker, so a saved row or a notice that differed changed everything the marker
+  covered. The text the model reads is the same; only that one order changed. For a
+  model that takes markers the system prompt is sent as two content blocks, the stable
+  one marked. The other two markers are on the last tool definition and on the last
+  message of the request, so the next model call of a task reads what this one sent
+  instead of paying for the conversation so far at full price. The lifetime is still the
+  provider's default, five minutes. Checked against the requests the pinned litellm
+  builds for the Anthropic and Bedrock routes and for an OpenAI-compatible endpoint with
+  its own address; not measured against a provider.
+- **Tool definitions are sent in name order.** They open the part of a request a
+  provider can cache, and a listing that came back in another order read as a new one.
+  The `tools_offered` event still lists them in the order the providers gave.
+- **The last call of a task that ran out of steps, time or context** (the tool-free
+  wrap-up) marks the stable block only. It offers no tools, so its opening is not the
+  one the task's other calls sent.
+
 ## [0.16.1] — 2026-12-19
 
 The first published version that carries what is listed under 0.16.0 below: `tools.gateway` and the

@@ -937,6 +937,25 @@
           "default": null,
           "title": "Api Key Env"
         },
+        "cache": {
+          "anyOf": [
+            {
+              "enum": [
+                "auto",
+                "on",
+                "off"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Cache",
+          "description": "Prompt-cache markers on each request (litellm engine only): auto sends them when the model id names a Claude model, on always sends them, off never does.",
+          "default": "auto"
+        },
         "budget": {
           "$ref": "#/$defs/BudgetSpec"
         },

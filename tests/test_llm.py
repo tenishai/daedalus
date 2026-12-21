@@ -38,16 +38,41 @@ def test_strip_special_tokens_leaves_normal_text_alone():
 
 
 # --- prompt-cache markers (2026-09-05, the per-turn context floor) ------------
+#
+# A request that reaches the client with a plain system string (the memory lanes) gets
+# one marker, on the system prompt. The engine's three are in test_prompt_cache.py.
 
 
-def test_cache_marked_wraps_system_for_claude_routes():
-    from daedalus.llm import cache_marked
+async def _sent_by(monkeypatch, model: str, messages: list[dict], **client) -> list[dict]:
+    import litellm
 
+    from daedalus.llm import LiteLLMClient
+
+    seen: list[dict] = []
+
+    async def fake(**kwargs):
+        seen.append(kwargs)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="ok", reasoning_content=None, tool_calls=None),
+                    finish_reason="stop",
+                )
+            ],
+            usage=None,
+        )
+
+    monkeypatch.setattr(litellm, "acompletion", fake)
+    await LiteLLMClient(model, **client).complete(messages)
+    return seen[0]["messages"]
+
+
+async def test_the_client_marks_a_plain_system_prompt_for_claude_routes(monkeypatch):
     messages = [
         {"role": "system", "content": "You are x."},
         {"role": "user", "content": "hi"},
     ]
-    out = cache_marked(messages, "vertex_ai/claude-sonnet-4-5")
+    out = await _sent_by(monkeypatch, "vertex_ai/claude-sonnet-4-5", messages)
     assert out[0]["content"] == [
         {"type": "text", "text": "You are x.", "cache_control": {"type": "ephemeral"}}
     ]
@@ -56,20 +81,24 @@ def test_cache_marked_wraps_system_for_claude_routes():
     assert messages[0]["content"] == "You are x."
 
 
-def test_cache_marked_leaves_other_models_alone():
-    from daedalus.llm import cache_marked
-
+async def test_the_client_leaves_other_models_alone(monkeypatch):
     messages = [{"role": "system", "content": "You are x."}]
-    assert cache_marked(messages, "openai/qwen-coder") is messages
+    assert await _sent_by(monkeypatch, "openai/qwen-coder", messages) is messages
 
 
-def test_cache_marked_handles_missing_or_odd_system_gracefully():
-    from daedalus.llm import cache_marked
+async def test_the_client_follows_the_bundles_cache_setting(monkeypatch):
+    messages = [{"role": "system", "content": "You are x."}]
+    on = await _sent_by(monkeypatch, "openai/qwen-coder", messages, cache="on")
+    assert on[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert await _sent_by(monkeypatch, "claude-sonnet-4-5", messages, cache="off") is messages
 
+
+async def test_the_client_handles_a_missing_or_odd_system_prompt(monkeypatch):
     no_system = [{"role": "user", "content": "hi"}]
-    assert cache_marked(no_system, "claude-sonnet-4-5") is no_system
+    assert await _sent_by(monkeypatch, "claude-sonnet-4-5", no_system) == no_system
+    # Blocks already: a request the engine marked passes through as it is.
     already_blocks = [{"role": "system", "content": [{"type": "text", "text": "x"}]}]
-    assert cache_marked(already_blocks, "claude-sonnet-4-5") is already_blocks
+    assert await _sent_by(monkeypatch, "claude-sonnet-4-5", already_blocks) == already_blocks
 
 
 # --- thinking apart from the visible reply (tenishai/daedalus#240) -------------------

@@ -47,6 +47,11 @@ class EngineTurn:
     # When the Agent cancels this run (task_timeout), on the running loop's clock
     # (`loop.time()`). An engine with its own loop lands before it. None = not told.
     deadline: float | None = None
+    # How many characters at the start of the system message are its stable block
+    # (the persona, the owners' rules, the skills index: Agent._stable_system), the
+    # part that is the same for every task until the bundle changes. The litellm
+    # engine puts a prompt-cache marker at its end. 0 = not known.
+    stable_chars: int = 0
 
 
 class Engine(Protocol):

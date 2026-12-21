@@ -77,6 +77,7 @@ model:
     mode: auto                         # auto | off | on
     budget_tokens: 4096                # added on top of max_tokens; floor 1024
   request_timeout: 120                 # seconds per model call (default 120)
+  cache: auto                          # prompt-cache markers: auto | on | off (§2.3c)
   budget:
     per_task_tokens: 200000            # spend/remaining; exhaustion -> code 702
 
@@ -336,15 +337,22 @@ history, the opening goes in the system prompt. The operator lanes (teach, knowl
 learnings) don't use it; learnings builds its own prompt, which names the day it summarises
 instead of a clock line.
 
-1. **The persona** (`persona.md`), then the owners' `## Rules` when there are any, and
-   with `memory.weighted` `## What you always keep in mind` (#315).
+The system prompt is a stable block, then what can differ between two tasks (§2.3c).
+The stable block:
+
+1. **The persona** (`persona.md`), then the owners' `## Rules` when there are any.
 2. **`## Skills`**, one line per assigned skill (``- `id` — summary``) and an instruction
    to call `skills.load(name)` before acting on one. It appears only when `tools.allow`
    admits `skills.load` (#63).
-3. **`## Notices`**: what `pre_task` law hooks returned, and the Slack wake mode when
-   the task came from Slack (#147). A hook whose notices differ per task changes the
-   system prompt for that task.
-4. **`## How messages reach you`**, saying that the sections below open the newest message.
+
+After it:
+
+3. **`## What you always keep in mind`**, with `memory.weighted` (#315). Its rows move
+   when one is saved or said again.
+4. **`## Notices`**: what `pre_task` law hooks returned, and the Slack wake mode when
+   the task came from Slack (#147). A hook whose notices differ per task changes this
+   part of the system prompt for that task, and not the stable block.
+5. **`## How messages reach you`**, saying that the sections below open the newest message.
 
 Then, at the top of the newest user message:
 
@@ -400,7 +408,8 @@ What a bundle author needs to know about `claude-code`:
   sure it can't run.
 - **Not honoured:** checkpoints and resume, `tools.on_exhausted`, `tools.on_truncated`,
   `tools.context_tokens`, `tools.max_repeats`, `tools.retry_malformed`, `tools.compact`
-  (Claude Code compacts on its own) and `model.thinking` (Claude Code chooses its own).
+  (Claude Code compacts on its own), `model.thinking` (Claude Code chooses its own) and
+  `model.cache` (Claude Code places its own cache markers).
   `tools.max_steps`, when set, becomes Claude Code's turn limit. `task_timeout` ends the
   run with no partial answer.
 - **`model.sampling` and `model.sampling_by_thinking` are refused at load on a Claude
@@ -421,6 +430,45 @@ turn holds its quote: a Slack sender as `<@U...>`, or `user` for a plain user tu
 the room's own chat. A candidate that fails that check is dropped (#165). The lane runs
 under the law layer: locked enforcement refuses it, and its reply goes through
 `post_draft` (#142).
+
+### 2.3c The prompt cache
+
+A provider's prompt cache reuses the opening of a request only while that opening is the
+same, byte for byte, as one it was sent a few minutes before. A request is read as the
+tool definitions, then the system prompt, then the conversation, so anything that
+changes early costs everything after it. The litellm engine keeps the opening still and
+says where it ends:
+
+- **The tool definitions are sent in name order**, whatever order the providers listed
+  them in, so the same set of tools is the same text on every call and every task.
+- **The system prompt is a stable block, then the rest.** The stable block is the
+  persona, the owners' rules and the skills index (`Agent._stable_system`): it changes
+  when the bundle does, or when the owners replace the rules. What the agent always
+  keeps in mind, the Notices, the note on how messages open, and a note about withheld
+  tools come after it.
+- **Three markers on a request**, of the four a provider allows: on the last tool
+  definition, on the stable block, and on the last message of the request. The first
+  two let the next task reuse the tools and the stable block. The third lets the next
+  model call of the same task reuse everything this call sent. For a model that takes
+  markers the system prompt goes out as two content blocks, the stable one marked and
+  the other not; joined, they are the same text. The lifetime is the provider's
+  default, five minutes.
+
+`model.cache` says whether markers are sent. `auto`, the default and what a bundle with
+no key gets, sends them when the model id has `claude` in it. `on` sends them whatever
+the id says: a gateway's label for a model often does not name it. `off` sends none. A
+model that gets no markers still gets the stable order, which is what a server that
+caches by prefix on its own needs. The claude-code engine places its own markers and
+does not read the key.
+
+Each `usage` event says what the opening of that request was, so a call that read
+nothing from the cache can be explained: `prefix_hash` (the first 16 hex digits of a
+SHA-256 over the tool definitions as sent and the stable block), and `tools_chars`,
+`stable_chars` and `volatile_chars`, the sizes in characters of the tool definitions,
+the stable block and the rest of the system prompt. The event never holds prompt text.
+Two calls with the same hash sent the same opening, so a miss between them was not
+caused by what daedalus sent (the entry had expired, or the cause is past the
+runtime). A different hash says the opening changed, and the sizes say which part.
 
 ### 2.4 Transports
 

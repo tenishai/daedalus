@@ -1038,7 +1038,8 @@ async def test_a_human_task_keeps_the_credentialed_tools(tmp_path):
     agent.on_event = events.append
     await agent.handle_task(Task.from_text("who added x to the group?"))
     offered = [t["function"]["name"] for t in llm.tools_seen[0]]
-    assert offered == ["skills__load", "files__read", "cloudtrail__query_provisioning"]
+    # In name order, whatever order the providers listed them in (the prompt cache).
+    assert offered == ["cloudtrail__query_provisioning", "files__read", "skills__load"]
     assert not any(e["type"] == "tools_withheld_for_colleague" for e in events)
     assert "You are answering a colleague" not in llm.calls[0][0]["content"]
 

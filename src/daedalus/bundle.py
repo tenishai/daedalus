@@ -172,6 +172,16 @@ class ModelSpec(_WarnExtra):
     )
     api_base: str | None = None  # OpenAI-compatible endpoints (vLLM, ollama, LM Studio)
     api_key_env: str | None = None  # env var holding a real key; never the key itself
+    # Prompt-cache markers on the request (daedalus.llm.cache_wanted). auto: only when
+    # the model id has "claude" in it. on: whatever the id says, for a gateway whose
+    # label does not name the model behind it. off: none. The litellm engine only:
+    # Claude Code places its own.
+    cache: Literal["auto", "on", "off"] = Field(
+        default="auto",
+        description="Prompt-cache markers on each request (litellm engine only): auto "
+        "sends them when the model id names a Claude model, on always sends them, off "
+        "never does.",
+    )
     budget: BudgetSpec = Field(default_factory=BudgetSpec)
     # Sampling for every call, then the entry for the bundle's explicit thinking mode
     # on top, field by field (after pi's resolveSamplingParams). None, the default,
@@ -192,6 +202,16 @@ class ModelSpec(_WarnExtra):
     @classmethod
     def _sampling_keys_are_words(cls, value):
         return _yaml_bool_keys(value)
+
+    @field_validator("cache", mode="before")
+    @classmethod
+    def _cache_is_a_word(cls, value):
+        # The same YAML 1.1 trap as ThinkingSpec.mode: a bare `on`/`off` loads as a boolean.
+        if value is False:
+            return "off"
+        if value is True:
+            return "on"
+        return value
 
     @model_validator(mode="after")
     def _id_required(self):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -240,35 +241,141 @@ def split_reasoning(text: str) -> tuple[str, str]:
     return reasoning.replace(_THINK_OPEN, "").strip(), answer.strip()
 
 
-def cache_marked(messages: list[dict], model: str) -> list[dict]:
-    """Anthropic prompt-cache breakpoint on the system message.
+# --- the prompt cache: a prefix that stays the same, and markers on it ----------------
+#
+# A provider's prompt cache reuses a request's opening only while it is the same, byte
+# for byte, as one sent a few minutes before. Anthropic reads a request as the tool
+# definitions, then the system prompt, then the conversation, and caches up to each
+# `cache_control` marker (four a request at most). daedalus sends three:
+#
+#   1. on the last tool definition: the tools, which change only when a listing does;
+#   2. on the stable system block (the persona, the owners' rules, the skills index:
+#      Agent._stable_system), with the part that changes from task to task after it,
+#      in a block of its own with no marker;
+#   3. on the last message of the request, so the next model call of the same task
+#      reads everything this one sent.
+#
+# The engine places all three (engines/litellm.py), because it knows the tools and
+# where the stable block ends. A request that reaches LiteLLMClient with a plain system
+# string (the memory lanes, the wrap-up) gets the system marker alone, as before.
+# The lifetime is the provider's default, five minutes.
 
-    The system block (what Agent._messages puts in the system prompt; the
-    clock and recalled rows open the newest user message, #297) plus the tool
-    schemas are the stable prefix an agent re-sends on EVERY turn of every
-    task -- live traces showed them costing ~20k tokens per turn at full
-    price. Anthropic caches everything up to a cache_control marker, and the
-    provider orders tools BEFORE system in the prefix, so one marker on the
-    system content covers both. Cache reads bill at a tenth of fresh input;
-    every turn after the first hits, and so does the next task that starts
-    before the cache entry expires.
+_EPHEMERAL = {"type": "ephemeral"}
 
-    Only claude-family routes understand the marker (direct, vertex_ai/,
-    bedrock/); every other model gets the messages back untouched. The
-    original list is never mutated -- callers may reuse it.
-    """
-    if "claude" not in model.lower():
-        return messages
+
+def cache_wanted(mode: str, model: str | None) -> bool:
+    """Whether a request to `model` carries prompt-cache markers, for the bundle's
+    `model.cache`. `auto` marks an id with "claude" in it (direct, vertex_ai/,
+    bedrock/, or a proxy label that names the model) and nothing else; `on` marks
+    whatever the id says, for a gateway whose label does not name the model behind
+    it; `off` never marks."""
+    if mode == "on":
+        return True
+    if mode == "off":
+        return False
+    return "claude" in (model or "").lower()
+
+
+def system_split(messages: list[dict], stable_chars: int = 0) -> tuple[str, str]:
+    """(stable, volatile): the system message's text, cut where its stable block ends.
+    With no cut known (0, or one outside the text) the whole text is the stable part,
+    which is what a single marker on the system prompt covers. ("", "") when the
+    request does not open with a system message whose content is a string."""
     if not messages or messages[0].get("role") != "system":
-        return messages
+        return "", ""
     content = messages[0].get("content")
     if not isinstance(content, str):
-        return messages
-    marked = dict(messages[0])
-    marked["content"] = [
-        {"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}
-    ]
-    return [marked, *messages[1:]]
+        return "", ""
+    if not 0 < stable_chars < len(content):
+        return content, ""
+    return content[:stable_chars], content[stable_chars:]
+
+
+def _tail_marked(message: dict) -> dict | None:
+    """`message` with a marker, or None when it has nowhere to carry one. A tool
+    result takes it on the message; a user message on its last content part (a
+    string becomes one text part). An empty text is left alone: a provider refuses a
+    marker on one."""
+    role, content = message.get("role"), message.get("content")
+    if role == "tool" and isinstance(content, str) and content.strip():
+        return {**message, "cache_control": dict(_EPHEMERAL)}
+    if role != "user":
+        return None
+    if isinstance(content, str) and content.strip():
+        part = {"type": "text", "text": content, "cache_control": dict(_EPHEMERAL)}
+        return {**message, "content": [part]}
+    if isinstance(content, list) and content and isinstance(content[-1], dict):
+        last = {**content[-1], "cache_control": dict(_EPHEMERAL)}
+        return {**message, "content": [*content[:-1], last]}
+    return None
+
+
+def messages_marked(
+    messages: list[dict], *, stable_chars: int = 0, tail: bool = True
+) -> list[dict]:
+    """`messages` with the prompt-cache markers a request carries on its messages.
+
+    The system message becomes content blocks: the stable block with a marker, then
+    the rest of its text in a block with none, so the two blocks joined are the
+    string that was given. `stable_chars` is where the stable block ends; 0 marks
+    the whole system prompt. With `tail`, the newest message that can carry a marker
+    gets one. A system message that is already blocks is left as it is.
+
+    The list and its messages are never changed: the loop sends them again, and
+    writes them to a checkpoint, as they were.
+    """
+    marked = list(messages)
+    stable, volatile = system_split(messages, stable_chars)
+    if stable:
+        blocks = [{"type": "text", "text": stable, "cache_control": dict(_EPHEMERAL)}]
+        if volatile:
+            blocks.append({"type": "text", "text": volatile})
+        marked[0] = {**messages[0], "content": blocks}
+    if tail:
+        # Newest first; a system message never takes this one (_tail_marked).
+        for index in range(len(marked) - 1, -1, -1):
+            with_marker = _tail_marked(marked[index])
+            if with_marker is not None:
+                marked[index] = with_marker
+                break
+    return marked
+
+
+def tools_marked(tools: list[dict] | None) -> list[dict] | None:
+    """`tools` with a prompt-cache marker on the last definition, which covers them
+    all. The list given is not changed."""
+    if not tools:
+        return tools
+    return [*tools[:-1], {**tools[-1], "cache_control": dict(_EPHEMERAL)}]
+
+
+def prefix_facts(
+    messages: list[dict], tools: list[dict] | None, *, stable_chars: int = 0
+) -> dict:
+    """What a `usage` event says about the opening of the request a provider can
+    cache: a short hash of the tool definitions in the order sent plus the stable
+    system block, and the size in characters of the tools, the stable block and the
+    part of the system prompt after it. Never the text.
+
+    Two model calls with one hash sent the same cacheable opening, so a call among
+    them that read nothing from the cache was not caused by what daedalus sent. A
+    hash that differs says the opening changed, and the sizes say where.
+    """
+    stable, volatile = system_split(messages, stable_chars)
+    tools_text = (
+        json.dumps(tools, separators=(",", ":"), ensure_ascii=False, default=str)
+        if tools
+        else ""
+    )
+    digest = hashlib.sha256(tools_text.encode("utf-8", "surrogatepass"))
+    digest.update(b"\0")
+    digest.update(stable.encode("utf-8", "surrogatepass"))
+    return {
+        "prefix_hash": digest.hexdigest()[:16],
+        "tools_chars": len(tools_text),
+        "stable_chars": len(stable),
+        "volatile_chars": len(volatile),
+    }
 
 
 class LiteLLMClient:
@@ -283,8 +390,12 @@ class LiteLLMClient:
         thinking: ThinkingSpec | None = None,
         sampling: SamplingSpec | None = None,
         sampling_by_thinking: dict[str, SamplingSpec] | None = None,
+        cache: str = "auto",
     ):
         self.model = model
+        # Whether requests carry prompt-cache markers (the bundle's model.cache). The
+        # engine reads this to place them; a client without it is sent none.
+        self.caches = cache_wanted(cache, model)
         self.max_tokens = max_tokens
         # What the provider is told about thinking, and the max_tokens that goes with
         # it (#240): fixed per client, like everything else here.
@@ -312,7 +423,9 @@ class LiteLLMClient:
         kwargs: dict = _merge_kwargs(
             {
                 "model": self.model,
-                "messages": cache_marked(messages, self.model),
+                # A request the engine already marked has its system message in
+                # blocks, and passes through as it is.
+                "messages": messages_marked(messages, tail=False) if self.caches else messages,
                 "max_tokens": self.max_tokens_sent,
                 **self.thinking_kwargs,
             },
