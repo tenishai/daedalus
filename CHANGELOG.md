@@ -6,6 +6,20 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+### Security
+
+- **Claude Code no longer inherits daedalus's whole environment.** Under `--engine claude-code`,
+  Claude Code and every command it ran could read daedalus's own secrets (a Slack token, a
+  provider key, an A2A secret) with a command as plain as `env` (issue 353). The Agent SDK
+  merges `os.environ` into the child's and can't remove a variable, so the engine now starts
+  Claude Code through a small launcher that passes on only an allowlist: PATH, HOME, user and
+  shell, locale, TZ, temp dir, terminal, proxies and CA bundles, Claude Code's own login
+  variables (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+  `ANTHROPIC_BASE_URL`, `CLAUDE_CONFIG_DIR`), and the names in the new `engine.claude_code.env`.
+  A bundle whose agent's commands need another variable, such as `GH_TOKEN`, must list it
+  there. It is not a boundary: Claude Code runs as daedalus's user and can still read
+  `/proc/<daedalus pid>/environ`. The bundle schema gains `engine.claude_code.env`.
+
 ### Added
 
 - **A pi engine: `--engine pi`.** pi (the `pi` coding agent, `@earendil-works/pi-coding-agent`)

@@ -30,24 +30,46 @@ Settings passed explicitly, and why:
   Agent does for its own tools (daedalus PR 105), instead of being offered and refused.
 - An EngineTurn built with approve=None (no Agent behind it) gets no callback:
   --permission-prompts none, Claude Code's own unattended mode.
-- env: the operator's own (the SDK merges it) plus DAEDALUS_ENGINE_CHILD=1, a recursion
-  guard for hooks (architect 343f85aad7317a68). No credential is injected.
+- env: an allowlist, never daedalus's whole environment (issue 353). Claude Code gets
+  BASE_ENV (engines/base.py), its own login and routing variables (_CLAUDE_ENV) and the
+  names in engine.claude_code.env, when set, plus DAEDALUS_ENGINE_CHILD=1 (hook recursion
+  guard, architect 343f85aad7317a68) and CLAUDE_CONFIG_DIR from config_dir. The SDK merges
+  options.env into os.environ and can't remove a variable, so cli_path points at a launcher
+  (engines/cc_launch.py) that execs the real CLI with only those names. Everything Claude
+  Code gets, its commands get too. The allowlist keeps daedalus's own secrets (a Slack
+  token, a provider key, an A2A secret) out; it is not a boundary, because Claude Code runs
+  as daedalus's user and can read /proc/<daedalus pid>/environ (see tools/exec.py).
 """
 
 from __future__ import annotations
 
+import atexit
+import shlex
+import shutil
+import stat
+import sys
+import tempfile
 import warnings
 from pathlib import Path
 from typing import Any
 
 from daedalus.bundle import ClaudeCodeSpec
-from daedalus.engines.base import EngineTurn
+from daedalus.engines import cc_launch
+from daedalus.engines.base import BASE_ENV, EngineTurn
 from daedalus.engines.litellm import _munge
 from daedalus.llm import SPEND_LIMIT_REPLY, is_spend_refusal
 from daedalus.task import ReasonCode, Task, TaskState
 from daedalus.tools.ask import ASK_TOOL, BLANK_QUESTION, question_of
 
 SERVER = "daedalus"
+
+# What Claude Code itself needs to log in and reach its model, passed when set, on top of
+# BASE_ENV. These are credentials, and Claude Code's commands can read them. Anything else
+# (Bedrock or Vertex routing, a gateway's key) is named in engine.claude_code.env.
+_CLAUDE_ENV = (
+    "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR",
+)
 
 _ENDING = "[Not run: this turn is ending, because ask.person was called.]"
 
@@ -87,6 +109,32 @@ class ClaudeCodeEngine:
     def __init__(self, spec: ClaudeCodeSpec, *, query=None):
         self.spec = spec
         self._query = query  # tests pass a fake; None = claude_agent_sdk.query
+        self._launcher_path: str | None = None
+
+    def _real_cli(self, sdk) -> str | None:
+        """The absolute path of the CLI the SDK would run, as the SDK finds it: the
+        bundle's `binary`, else the one bundled in the wheel, else `claude` on PATH."""
+        if self.spec.binary:
+            return shutil.which(self.spec.binary)
+        bundled = Path(sdk.__file__).parent / "_bundled" / "claude"
+        if bundled.is_file():
+            return str(bundled)
+        return shutil.which("claude")
+
+    def _launcher(self) -> str:
+        """A shell script that runs cc_launch.py, made once per process: cli_path must
+        be one executable. Python runs with -P so the working folder isn't on sys.path."""
+        if self._launcher_path is None:
+            directory = Path(tempfile.mkdtemp(prefix="daedalus-cc-"))
+            atexit.register(shutil.rmtree, directory, ignore_errors=True)
+            script = directory / "claude"
+            script.write_text(
+                "#!/bin/sh\nexec "
+                f"{shlex.quote(sys.executable)} -P {shlex.quote(cc_launch.__file__)} \"$@\"\n"
+            )
+            script.chmod(stat.S_IRWXU)
+            self._launcher_path = str(script)
+        return self._launcher_path
 
     def _our_tools(
         self, turn: EngineTurn, sdk, ending: _Ending | None = None
@@ -192,7 +240,13 @@ class ClaudeCodeEngine:
             kwargs["cwd"] = str(turn.workspace)
         elif self.spec.cwd:  # else the directory daedalus started in (#242)
             kwargs["cwd"] = str(Path(self.spec.cwd).expanduser())
-        if self.spec.binary:  # else the SDK finds its bundled CLI, then PATH
+        real = self._real_cli(sdk)
+        if real is not None:  # the launcher trims the environment, then runs the real CLI
+            names = [*BASE_ENV, *_CLAUDE_ENV, *self.spec.env, "DAEDALUS_ENGINE_CHILD"]
+            env["DAEDALUS_CC_REAL"] = real
+            env["DAEDALUS_CC_ENV"] = " ".join(dict.fromkeys(names))
+            kwargs["cli_path"] = self._launcher()
+        elif self.spec.binary:  # nothing to run: the SDK reports it as not found
             kwargs["cli_path"] = self.spec.binary
         if self.spec.model:
             kwargs["model"] = self.spec.model
