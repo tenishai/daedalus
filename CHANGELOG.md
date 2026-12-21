@@ -18,9 +18,12 @@ Issue and pull request numbers all refer to this repository, written in full.
   AGENTS.md, CLAUDE.md or `.pi/`). Settings live under `engine.pi` (`binary`, `provider`,
   `model`, `builtin_tools`, `on_denied`, `agent_dir`, `env`, `cwd`); a bundle with tools needs
   the new `pi` extra. The bundle schema gains `engine.pi`. Built for the wrights (the coding
-  agents); the bridge, unused since it landed, now has its first caller. pi doesn't inherit daedalus's environment: it gets PATH, HOME, locale, temp dir, terminal,
+  agents); the bridge, unused since it landed, now has its first caller. pi doesn't inherit
+  daedalus's environment: it gets PATH, HOME, user and shell, locale, TZ, temp dir, terminal,
   proxies and CA bundles, plus the variables `engine.pi.env` names (issue 350). List the key
   pi's `models.json` reads there, and whatever the agent's commands need, such as `GH_TOKEN`.
+  An operator's own `PI_CODING_AGENT_DIR` reaches pi only if listed; `engine.pi.agent_dir`
+  is the usual way to set it.
 
 ## [0.16.1] — 2026-12-19
 

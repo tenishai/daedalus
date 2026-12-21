@@ -846,16 +846,17 @@ class PiSpec(_WarnExtra):
     # "stop" ends the run. An explicit choice, never a fall-through.
     on_denied: Literal["continue", "stop"] = "continue"
     # pi's config directory (PI_CODING_AGENT_DIR: models.json, auth.json, mcp.json,
-    # settings). None = the operator's ~/.pi/agent. Point it at a directory of the
-    # agent's own so the operator's MCP servers and settings don't load.
+    # settings). None = ~/.pi/agent: an operator's own PI_CODING_AGENT_DIR is not passed
+    # unless `env` lists it. Point it at a directory of the agent's own so the operator's
+    # MCP servers and settings don't load.
     agent_dir: str | None = None
     # Names of the operator's environment variables pi gets, beyond the basics the engine
-    # always passes (engines/pi.py, _BASE_ENV: PATH, HOME, locale, temp dir, terminal,
-    # proxies and CA bundles). pi gets nothing else from daedalus's environment, so
-    # daedalus's own secrets (a Slack token, a model key, an A2A secret) stay out of pi
-    # and of every command it runs (issue 350). List the provider key pi's models.json
-    # reads, and whatever the agent's work needs (GH_TOKEN for a wright): pi's commands
-    # can read every name listed here.
+    # always passes (engines/pi.py, _BASE_ENV: PATH, HOME, user and shell, locale, TZ,
+    # temp dir, terminal, proxies, CA bundles). pi gets nothing else from daedalus's
+    # environment, so daedalus's own secrets (a Slack token, a model key, an A2A secret)
+    # stay out of pi and of every command it runs (issue 350). List the provider key pi's
+    # models.json reads, and whatever the agent's work needs (GH_TOKEN for a wright):
+    # pi's commands can read every name listed here, and a proxy URL's user:password.
     env: list[str] = Field(default_factory=list)
 
     @field_validator("env")

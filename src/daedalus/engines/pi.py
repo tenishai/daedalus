@@ -69,8 +69,10 @@ from daedalus.task import ReasonCode, Task, TaskState
 from daedalus.tools.ask import ASK_TOOL, BLANK_QUESTION, question_of
 
 # Always passed to pi when set: what a Node program and the shell commands it runs need
-# to work, and nothing that names a credential. Proxies and CA bundles are here because a
-# deny-by-default egress proxy (ergon's render) is how pi reaches its model at all.
+# to work, and no variable whose job is to hold a credential. Proxies and CA bundles are
+# here because a deny-by-default egress proxy (ergon's render) is how pi reaches its model
+# at all. A proxy URL can carry user:password, and then pi's commands can read it, as
+# they can read a provider key listed in engine.pi.env.
 _BASE_ENV = (
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
     "TMPDIR", "TERM",
