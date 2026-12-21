@@ -65,6 +65,13 @@ system prompt that stays the same between tasks. 0.16.0 was tagged and never pub
 
 ### Changed
 
+- **The `## Clock` instruction no longer tells the model to read every relative date
+  from the list** (issue 186). It said to read the date "from the list instead of
+  counting", but the past-week list covers seven days, so a date such as "two weeks ago"
+  left the model counting anyway. It now says: write out today's date and weekday first,
+  for any relative date; for a day in the past week, read the date from the list. Anything
+  that matches the system prompt text should expect the new wording.
+
 - **The system prompt no longer holds the clock or recalled rows, so prompt caches can
   reuse it from one task to the next** (issue #297). It held a clock timed to the second
   and the rows recalled for the task, so no two tasks shared a cached prompt. They now open
