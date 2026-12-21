@@ -417,7 +417,8 @@ class PiEngine:
         """Close pi's stdin and end it: TERM, then KILL after a grace period, to its
         whole process group. That reaches pi's non-detached children (stdio MCP servers),
         also when pi has already exited. pi's bash commands run detached, in their own
-        groups: pi kills them itself on TERM or stdin EOF, but not if it has to be KILLed."""
+        groups: pi kills them itself on TERM or stdin EOF, but not if it has to be KILLed
+        (read from pi 1.10.0's package, not tested here)."""
         if proc.returncode is not None:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(proc.pid, signal.SIGKILL)  # pi is gone; its group may not be
