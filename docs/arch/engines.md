@@ -5,7 +5,7 @@ anchor: src/daedalus/engines/base.py sha=f3963f75895e3f047f1bda1736c1365818e4d98
 anchor: src/daedalus/engines/litellm.py sha=0b3eea9288821baddb1f38799bee9ed8708d93ac
 anchor: src/daedalus/engines/claude_code.py sha=b6ec69a53dd78b5a0fd0d594cfae778e93aff425
 anchor: src/daedalus/engines/bridge.py sha=5d3731ab2998480a424b25c534d5e0794b874884
-anchor: src/daedalus/engines/pi.py sha=14dcc14a44276b3a5db41e64b85309c16406444b
+anchor: src/daedalus/engines/pi.py sha=652fd56f5a6de39a7240ec1795ca837022d5e091
 anchor: src/daedalus/engines/scripted.py sha=b7726a7718ce00b31a1402e8903d72c970addbc8
 ---
 # engines — what runs one task turn

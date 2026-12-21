@@ -61,6 +61,12 @@ from pathlib import Path
 from typing import Any
 
 from daedalus.bundle import PiSpec
+from daedalus.engines.base import EngineTurn
+from daedalus.engines.claude_code import _split
+from daedalus.engines.litellm import _munge
+from daedalus.llm import SPEND_LIMIT_REPLY, is_spend_refusal
+from daedalus.task import ReasonCode, Task, TaskState
+from daedalus.tools.ask import ASK_TOOL, BLANK_QUESTION, question_of
 
 # Always passed to pi when set: what a Node program and the shell commands it runs need
 # to work, and nothing that names a credential. Proxies and CA bundles are here because a
@@ -72,12 +78,6 @@ _BASE_ENV = (
     "http_proxy", "https_proxy", "no_proxy", "all_proxy",
     "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
 )
-from daedalus.engines.base import EngineTurn
-from daedalus.engines.claude_code import _split
-from daedalus.engines.litellm import _munge
-from daedalus.llm import SPEND_LIMIT_REPLY, is_spend_refusal
-from daedalus.task import ReasonCode, Task, TaskState
-from daedalus.tools.ask import ASK_TOOL, BLANK_QUESTION, question_of
 
 GATE_TITLE = "daedalus-approve"  # must match TITLE in pi_gate.ts
 _ENDING = "[Not run: this turn is ending, because ask.person was called.]"
