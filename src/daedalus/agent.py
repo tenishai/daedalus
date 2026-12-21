@@ -373,7 +373,7 @@ def _with_inbound_note(messages: list[dict], asker: str | None) -> list[dict]:
 
 
 #: Engines an operator can choose with --engine / DAEDALUS_ENGINE (tenishai/agents#51).
-ENGINES = ("litellm", "claude-code")
+ENGINES = ("litellm", "claude-code", "pi")
 
 
 def engines() -> tuple[str, ...]:
@@ -439,6 +439,17 @@ class Agent:
             # At load, not on the first task (#242): a typo'd workspace would otherwise
             # run Claude Code in whatever directory daedalus started from.
             raise BundleError(f"engine.claude_code.cwd {cwd!r} is not a directory")
+        if self.engine_name == "pi":
+            if bundle.spec.model.budget.per_task_tokens:
+                # As for claude-code: pi runs the whole loop, so a token budget couldn't
+                # stop it between calls. Refuse rather than ignore it.
+                raise BundleError(
+                    "model.budget.per_task_tokens is set, and the pi engine can't enforce "
+                    "it; remove it, or run with --engine litellm"
+                )
+            pi_cwd = bundle.spec.engine.pi.cwd
+            if pi_cwd and not Path(pi_cwd).expanduser().is_dir():
+                raise BundleError(f"engine.pi.cwd {pi_cwd!r} is not a directory")
         self.operator_subs = self._operator_subs_from_spec()
         self.enforcement = Enforcement.load(bundle.path / "tools", self._tool_overlay_dir())
         llm_given = llm is not None
@@ -564,6 +575,8 @@ class Agent:
             shown = model.id
             if engine == "claude-code":
                 shown = cc.model or "(the Claude Code default)"
+            elif engine == "pi":
+                shown = self.bundle.spec.engine.pi.model or model.id
             return Resolution(tier=None, used=None, engine=engine, id=shown, source="id")
         tier = model.id
         path = tiers_path()
@@ -1802,6 +1815,14 @@ class Agent:
             from daedalus.engines.claude_code import ClaudeCodeEngine
 
             return ClaudeCodeEngine(self.bundle.spec.engine.claude_code)
+        if self.engine_name == "pi":
+            from daedalus.engines.pi import PiEngine
+
+            model_id = self.bundle.spec.model.id
+            return PiEngine(
+                self.bundle.spec.engine.pi,
+                model=None if model_id in TIER_NAMES else model_id,
+            )
         if self.engine_name == "scripted":
             from daedalus.engines.scripted import ScriptedEngine
 
