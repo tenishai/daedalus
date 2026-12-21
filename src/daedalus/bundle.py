@@ -849,6 +849,23 @@ class PiSpec(_WarnExtra):
     # settings). None = the operator's ~/.pi/agent. Point it at a directory of the
     # agent's own so the operator's MCP servers and settings don't load.
     agent_dir: str | None = None
+    # Names of the operator's environment variables pi gets, beyond the basics the engine
+    # always passes (engines/pi.py, _BASE_ENV: PATH, HOME, locale, temp dir, terminal,
+    # proxies and CA bundles). pi gets nothing else from daedalus's environment, so
+    # daedalus's own secrets (a Slack token, a model key, an A2A secret) stay out of pi
+    # and of every command it runs (issue 350). List the provider key pi's models.json
+    # reads, and whatever the agent's work needs (GH_TOKEN for a wright): pi's commands
+    # can read every name listed here.
+    env: list[str] = Field(default_factory=list)
+
+    @field_validator("env")
+    @classmethod
+    def _variable_names(cls, names: list[str]) -> list[str]:
+        for name in names:
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                raise ValueError(f"engine.pi.env lists variable names, not {name!r}")
+        return names
+
     # The directory pi works in. None = wherever `daedalus run` started; a task's
     # workspace wins over both. `~` is expanded; a path that isn't a directory fails the
     # load when this engine runs the bundle.

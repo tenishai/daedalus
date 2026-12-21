@@ -84,6 +84,9 @@ same bundle must run either way. A model tier can also name the engine (below).
   gates as usual. Nothing from the working folder loads (no AGENTS.md, CLAUDE.md or
   `.pi/`). Set `engine.pi.provider` and `engine.pi.model` (or `model.id`) to a model in
   pi's `models.json`, and `engine.pi.agent_dir` to keep the operator's own pi config out.
+  pi gets only the basics (PATH, HOME, locale, proxies, CA bundles) and the variables
+  `engine.pi.env` names, such as the key pi's `models.json` reads, so daedalus's own
+  secrets stay out of pi's commands.
   Not honoured, as for claude-code: checkpoints, `on_exhausted`, `on_truncated`,
   `context_tokens`, `max_repeats`, `retry_malformed`, `compact` and `model.thinking`;
   `model.budget.per_task_tokens` is refused at load. `tools.max_steps` counts pi's turns.

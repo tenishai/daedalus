@@ -1064,6 +1064,13 @@
           "default": null,
           "title": "Agent Dir"
         },
+        "env": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Env",
+          "type": "array"
+        },
         "cwd": {
           "anyOf": [
             {
