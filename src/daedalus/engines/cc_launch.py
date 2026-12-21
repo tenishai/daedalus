@@ -18,10 +18,12 @@ from __future__ import annotations
 import os
 import sys
 
-# Variables the SDK itself sets for the CLI (claude_agent_sdk _internal/transport/
-# subprocess_cli.py, connect()). Kept next to the allowlist, or the SDK's control protocol
-# and trace context would stop working. A name the SDK adds later is dropped until it is
-# listed here, except CLAUDE_AGENT_SDK_*.
+# Variables the SDK sets for the CLI (claude_agent_sdk _internal/transport/
+# subprocess_cli.py, connect()), plus CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS, which the SDK
+# never sets: it is the operator's own opt-in, read by the CLI, and kept so it still works.
+# Kept next to the allowlist, or the SDK's control protocol and trace context would stop
+# working. A name the SDK adds later is dropped until it is listed here, except
+# CLAUDE_AGENT_SDK_*.
 SDK_ENV = (
     "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SDK_READS_SESSION_STATE",
     "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING",
