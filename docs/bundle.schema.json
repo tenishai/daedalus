@@ -459,6 +459,9 @@
       "properties": {
         "claude_code": {
           "$ref": "#/$defs/ClaudeCodeSpec"
+        },
+        "pi": {
+          "$ref": "#/$defs/PiSpec"
         }
       },
       "title": "EngineSpec",
@@ -1010,6 +1013,91 @@
           }
         ]
       }
+    },
+    "PiSpec": {
+      "additionalProperties": true,
+      "description": "Settings for the pi engine (engines/pi.py). Used only when the operator runs the\nbundle with that engine; the others ignore them.",
+      "properties": {
+        "binary": {
+          "default": "pi",
+          "title": "Binary",
+          "type": "string"
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Provider"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "builtin_tools": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Builtin Tools",
+          "type": "array"
+        },
+        "on_denied": {
+          "anyOf": [
+            {
+              "enum": [
+                "continue",
+                "stop"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "On Denied",
+          "default": "continue"
+        },
+        "agent_dir": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agent Dir"
+        },
+        "cwd": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cwd"
+        }
+      },
+      "title": "PiSpec",
+      "type": "object"
     },
     "SamplingSpec": {
       "additionalProperties": true,

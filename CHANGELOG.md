@@ -8,6 +8,17 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ### Added
 
+- **A pi engine: `--engine pi`.** pi (the `pi` coding agent, `@earendil-works/pi-coding-agent`)
+  runs as the agent in RPC mode, as Claude Code does under `--engine claude-code`. A gate
+  extension shipped with daedalus (`engines/pi_gate.ts`) holds every tool call until daedalus
+  answers, so the built-ins a bundle lists go through its gates as `pi.<tool>`, any tool the
+  engine didn't offer is refused without asking a gate, and the bundle's own tools reach pi
+  over the loopback MCP bridge and go through the allowlist and gates as usual.
+  Only the exact answer "allow" lets a call run. Nothing from the working folder loads (no
+  AGENTS.md, CLAUDE.md or `.pi/`). Settings live under `engine.pi` (`binary`, `provider`,
+  `model`, `builtin_tools`, `on_denied`, `agent_dir`, `cwd`); a bundle with tools needs the new
+  `pi` extra. The bundle schema gains `engine.pi`. Built for the wrights (the coding agents);
+  the bridge, unused since it landed, now has its first caller.
 - **`model.cache`: whether a request carries prompt-cache markers** (`auto`, `on` or `off`;
   litellm engine only). `auto` is the default and what a bundle with no key gets: markers
   when the model id has `claude` in it, as before. `on` sends them whatever the id says,
@@ -21,7 +32,9 @@ Issue and pull request numbers all refer to this repository, written in full.
   same opening, so a call between them that read nothing from the cache was not caused
   by the prompt; a different hash says the opening changed, and the sizes say which part.
   The events are on the trace stream (`/events`, `on_event`); the `-v` printer still
-  prints one line per task and not these.
+  prints one line per task and not these. The litellm engine only: the claude-code and
+  pi engines run an agent that builds its own requests, so they send no markers, do not
+  read `model.cache`, and report no hash.
 
 ### Upgrading
 

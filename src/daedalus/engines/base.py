@@ -50,7 +50,9 @@ class EngineTurn:
     # How many characters at the start of the system message are its stable block
     # (the persona, the owners' rules, the skills index: Agent._stable_system), the
     # part that is the same for every task until the bundle changes. The litellm
-    # engine puts a prompt-cache marker at its end. 0 = not known.
+    # engine puts a prompt-cache marker at its end. The engines that run another
+    # agent (claude-code, pi) do not read it: that agent builds its own requests.
+    # 0 = not known.
     stable_chars: int = 0
 
 

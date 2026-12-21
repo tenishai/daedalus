@@ -150,6 +150,17 @@ engine:                                 # used with --engine claude-code (§2.3b
     # binary, model, config_dir, cwd: optional; unset = the SDK's bundled CLI,
     # the config dir's model, the operator's CLAUDE_CONFIG_DIR, and the directory
     # daedalus started in (#242)
+  pi:                                   # used with --engine pi
+    provider: gateway                   # a provider in pi's models.json
+    builtin_tools: [read, bash]         # pi built-ins, each gated as pi.<tool>; default none.
+                                        # A listed built-in no gate matches runs unasked;
+                                        # one not listed is refused, gate or no gate.
+                                        # pi's commands see daedalus's environment
+                                        # (the bridge token isn't inherited, but is
+                                        # readable from /proc): keep secrets out of it.
+    on_denied: continue                 # continue | stop, when a gate denies a built-in
+    # binary, model, agent_dir, cwd: optional; unset = `pi` on PATH, model.id, the
+    # operator's ~/.pi/agent, and the directory daedalus started in
 
 approvals:
   ceiling:                              # tier 1 — hard capability ceiling
@@ -401,6 +412,12 @@ refused at load.
   listed in `engine.claude_code.builtin_tools`; a built-in that needs permission is gated
   as `claude.<Tool>` (e.g. `match: "claude.Bash"`).
 
+- **`pi`** runs pi as the agent in RPC mode (engines/pi.py, extra
+  `tenish-daedalus[pi]` for bundles with tools). A gate extension shipped with daedalus
+  holds every tool call until the engine answers; built-ins are gated as `pi.<tool>`, the
+  bundle's tools are served over the loopback MCP bridge, and only the exact answer
+  "allow" lets a call run.
+
 What a bundle author needs to know about `claude-code`:
 - **Claude Code approves some built-in calls itself**, such as read-only tools, what the
   permission mode auto-approves, and allow rules in the agent's own user settings. Those
@@ -458,8 +475,9 @@ says where it ends:
 no key gets, sends them when the model id has `claude` in it. `on` sends them whatever
 the id says: a gateway's label for a model often does not name it. `off` sends none. A
 model that gets no markers still gets the stable order, which is what a server that
-caches by prefix on its own needs. The claude-code engine places its own markers and
-does not read the key.
+caches by prefix on its own needs. The claude-code and pi engines do not read the key:
+the agent they run builds its own requests and places its own markers. It is handed the
+system prompt as one text, with the stable block first.
 
 Each `usage` event says what the opening of that request was, so a call that read
 nothing from the cache can be explained: `prefix_hash` (the first 16 hex digits of a
@@ -469,6 +487,8 @@ the stable block and the rest of the system prompt. The event never holds prompt
 Two calls with the same hash sent the same opening, so a miss between them was not
 caused by what daedalus sent (the entry had expired, or the cause is past the
 runtime). A different hash says the opening changed, and the sizes say which part.
+Only the litellm engine has these events. Under claude-code and pi, daedalus does not
+see the requests the agent sends, so there is no opening for it to report.
 
 ### 2.4 Transports
 
