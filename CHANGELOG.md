@@ -6,6 +6,20 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+### Added
+
+- **A pi engine: `--engine pi`.** pi (the `pi` coding agent, `@earendil-works/pi-coding-agent`)
+  runs as the agent in RPC mode, as Claude Code does under `--engine claude-code`. A gate
+  extension shipped with daedalus (`engines/pi_gate.ts`) holds every tool call until daedalus
+  answers, so the built-ins a bundle lists go through its gates as `pi.<tool>`, any tool the
+  engine didn't offer is refused without asking a gate, and the bundle's own tools reach pi
+  over the loopback MCP bridge and go through the allowlist and gates as usual.
+  Only the exact answer "allow" lets a call run. Nothing from the working folder loads (no
+  AGENTS.md, CLAUDE.md or `.pi/`). Settings live under `engine.pi` (`binary`, `provider`,
+  `model`, `builtin_tools`, `on_denied`, `agent_dir`, `cwd`); a bundle with tools needs the new
+  `pi` extra. The bundle schema gains `engine.pi`. Built for the wrights (the coding agents);
+  the bridge, unused since it landed, now has its first caller.
+
 ## [0.16.1] — 2026-12-19
 
 The first published version that carries what is listed under 0.16.0 below: `tools.gateway` and the

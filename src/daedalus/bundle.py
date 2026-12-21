@@ -824,8 +824,40 @@ class ClaudeCodeSpec(_WarnExtra):
     cwd: str | None = None
 
 
+class PiSpec(_WarnExtra):
+    """Settings for the pi engine (engines/pi.py). Used only when the operator runs the
+    bundle with that engine; the others ignore them."""
+
+    # The pi CLI (@earendil-works/pi-coding-agent, needs Node 22.19 or later): a name
+    # looked up on PATH, or a path.
+    binary: str = "pi"
+    # pi's --provider: a provider in pi's models.json (for a LiteLLM gateway, the one
+    # whose baseUrl is the gateway). None = pi resolves --model alone, which accepts
+    # "provider/id".
+    provider: str | None = None
+    # pi's --model. None = model.id, when that is a model and not a tier word.
+    model: str | None = None
+    # pi built-ins this agent may use (read, bash, edit, write, grep, find, ls). Default
+    # none: the agent's tools come from the bundle. Every call to one is put to the
+    # bundle's gates as pi.<tool> (match: "pi.bash"); one with no matching gate is
+    # allowed. pi approves nothing itself: its gate extension asks daedalus every time.
+    builtin_tools: list[str] = Field(default_factory=list)
+    # When our gates deny a built-in: "continue" tells the model and lets it go on;
+    # "stop" ends the run. An explicit choice, never a fall-through.
+    on_denied: Literal["continue", "stop"] = "continue"
+    # pi's config directory (PI_CODING_AGENT_DIR: models.json, auth.json, mcp.json,
+    # settings). None = the operator's ~/.pi/agent. Point it at a directory of the
+    # agent's own so the operator's MCP servers and settings don't load.
+    agent_dir: str | None = None
+    # The directory pi works in. None = wherever `daedalus run` started; a task's
+    # workspace wins over both. `~` is expanded; a path that isn't a directory fails the
+    # load when this engine runs the bundle.
+    cwd: str | None = None
+
+
 class EngineSpec(_WarnExtra):
     claude_code: ClaudeCodeSpec = Field(default_factory=ClaudeCodeSpec)
+    pi: PiSpec = Field(default_factory=PiSpec)
 
 
 class AgentSpec(_WarnExtra):

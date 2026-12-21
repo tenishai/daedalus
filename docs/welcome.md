@@ -52,7 +52,7 @@ Nothing in daedalus imports cabal or kobo; they call it.
 
 ## Options
 
-### Engine: litellm or claude-code
+### Engine: litellm, claude-code or pi
 
 The operator picks the engine with `--engine` or `DAEDALUS_ENGINE`, never the bundle; the
 same bundle must run either way. A model tier can also name the engine (below).
@@ -75,6 +75,19 @@ same bundle must run either way. A model tier can also name the engine (below).
   without reaching daedalus's gates.
   Leaving a built-in out of `builtin_tools` is the only way to be sure it can't run. Needs
   the `claude-code` extra.
+- **`pi`**: pi (the `pi` coding agent, a Node CLI: `npm install -g
+  @earendil-works/pi-coding-agent`, Node 22.19 or later) is the agent, in RPC mode. A gate
+  extension daedalus ships holds every tool call until daedalus answers, so nothing pi
+  runs skips the gates: its built-ins, offered only when listed in
+  `engine.pi.builtin_tools`, are gated as `pi.<tool>` (`match: "pi.bash"`), and the
+  bundle's own tools reach it over a loopback MCP server and go through the allowlist and
+  gates as usual. Nothing from the working folder loads (no AGENTS.md, CLAUDE.md or
+  `.pi/`). Set `engine.pi.provider` and `engine.pi.model` (or `model.id`) to a model in
+  pi's `models.json`, and `engine.pi.agent_dir` to keep the operator's own pi config out.
+  Not honoured, as for claude-code: checkpoints, `on_exhausted`, `on_truncated`,
+  `context_tokens`, `max_repeats`, `retry_malformed`, `compact` and `model.thinking`;
+  `model.budget.per_task_tokens` is refused at load. `tools.max_steps` counts pi's turns.
+  Needs the `pi` extra when the bundle has tools.
 
 ### Model: a model id or a tier
 

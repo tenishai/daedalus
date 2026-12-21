@@ -79,8 +79,9 @@ def create(name: str, parent: str) -> None:
 
 _ENGINE_HELP = (
     "What runs the model and agent loop: litellm (default; daedalus's own loop, any "
-    "model LiteLLM routes) or claude-code (Claude Code is the agent; needs Claude Code "
-    "and the claude-code extra). Also DAEDALUS_ENGINE."
+    "model LiteLLM routes), claude-code (Claude Code is the agent; needs Claude Code "
+    "and the claude-code extra) or pi (pi is the agent; needs the pi CLI, and the pi "
+    "extra when the bundle has tools). Also DAEDALUS_ENGINE."
 )
 
 

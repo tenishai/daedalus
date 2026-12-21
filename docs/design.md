@@ -149,6 +149,17 @@ engine:                                 # used with --engine claude-code (§2.3b
     # binary, model, config_dir, cwd: optional; unset = the SDK's bundled CLI,
     # the config dir's model, the operator's CLAUDE_CONFIG_DIR, and the directory
     # daedalus started in (#242)
+  pi:                                   # used with --engine pi
+    provider: gateway                   # a provider in pi's models.json
+    builtin_tools: [read, bash]         # pi built-ins, each gated as pi.<tool>; default none.
+                                        # A listed built-in no gate matches runs unasked;
+                                        # one not listed is refused, gate or no gate.
+                                        # pi's commands see daedalus's environment
+                                        # (the bridge token isn't inherited, but is
+                                        # readable from /proc): keep secrets out of it.
+    on_denied: continue                 # continue | stop, when a gate denies a built-in
+    # binary, model, agent_dir, cwd: optional; unset = `pi` on PATH, model.id, the
+    # operator's ~/.pi/agent, and the directory daedalus started in
 
 approvals:
   ceiling:                              # tier 1 — hard capability ceiling
@@ -392,6 +403,12 @@ refused at load.
   through the bundle's allowlist and gates. Its own built-ins are offered only when
   listed in `engine.claude_code.builtin_tools`; a built-in that needs permission is gated
   as `claude.<Tool>` (e.g. `match: "claude.Bash"`).
+
+- **`pi`** runs pi as the agent in RPC mode (engines/pi.py, extra
+  `tenish-daedalus[pi]` for bundles with tools). A gate extension shipped with daedalus
+  holds every tool call until the engine answers; built-ins are gated as `pi.<tool>`, the
+  bundle's tools are served over the loopback MCP bridge, and only the exact answer
+  "allow" lets a call run.
 
 What a bundle author needs to know about `claude-code`:
 - **Claude Code approves some built-in calls itself**, such as read-only tools, what the
