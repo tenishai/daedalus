@@ -20,6 +20,14 @@ Issue and pull request numbers all refer to this repository, written in full.
   there. It is not a boundary: Claude Code runs as daedalus's user and can still read
   `/proc/<daedalus pid>/environ`. The bundle schema gains `engine.claude_code.env`.
 
+### Fixed
+
+- **The claude-code engine's docs and image build match the bundled CLI.** The engine
+  docstring said it runs the operator's own `claude`; since the bundled CLI became the default
+  it is the fallback, or used when a bundle sets `binary` (issue 115). The image build now
+  runs the bundled CLI with `--version` instead of only importing `claude_agent_sdk`, so a
+  wheel without a CLI fails the build, not the first task.
+
 ### Added
 
 - **A pi engine: `--engine pi`.** pi (the `pi` coding agent, `@earendil-works/pi-coding-agent`)

@@ -1,7 +1,9 @@
 """The Claude Code engine: Claude Code is the agent (tenishai/agents#51).
 
-Built on Anthropic's Claude Agent SDK (claude-agent-sdk, MIT), which runs the operator's
-own `claude` binary. The bundle's persona is the system prompt; the bundle's tools are
+Built on Anthropic's Claude Agent SDK (claude-agent-sdk, MIT), which runs the Claude Code
+CLI bundled in its wheel; when the wheel has none it falls back to `claude` on PATH, and
+a bundle's engine.claude_code.binary names a different one. The bundle's persona is the
+system prompt; the bundle's tools are
 served in-process through the SDK's MCP server, each call going through
 EngineTurn.call_tool (allowlist, gates, provider); Claude Code's own built-in tools are
 decided by the bundle's gates through the SDK's can_use_tool callback. The engine holds
