@@ -62,6 +62,9 @@ async def test_the_command_must_be_a_non_empty_argv_list(root, command):
         ("echo $HOME", "shell syntax ($)"),
         ('echo "unterminated', "could not be split into arguments"),
         ("   ", "got an empty one"),
+        ("git status\ngit push --force", "a line break"),
+        ("pytest\r\nls", "a line break"),
+        ("FOO=bar python x.py", "a variable assignment"),
     ],
 )
 async def test_a_shell_string_is_still_refused_but_the_error_shows_the_argv(root, command, hint):

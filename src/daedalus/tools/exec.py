@@ -55,6 +55,9 @@ def _bad_command(command: object) -> str:
     what to send instead: the argv it would have meant when it splits cleanly, a JSON-encoded
     list as the plain list, and otherwise why it cannot be converted.
     """
+    if isinstance(command, list):
+        what = "an empty list" if not command else "a list with a non-string in it"
+        return f"{_BASE}; got {what}"
     if not isinstance(command, str):
         return f"{_BASE}; got {type(command).__name__ if command is not None else 'nothing'}"
     try:
@@ -70,9 +73,16 @@ def _bad_command(command: object) -> str:
     if not argv:
         return f"{_BASE}, not a string; got an empty one"
     syntax = sorted({ch for arg in argv for ch in arg if ch in _SHELL_SYNTAX})
+    # shlex.split reads a line break as plain whitespace, so two commands on two lines would
+    # come back as one argv; a line break anywhere is a command separator here.
+    if "\n" in command or "\r" in command:
+        syntax.append("a line break")
+    # A leading NAME=value is a variable assignment, not a program name.
+    if "=" in argv[0] and argv[0].split("=", 1)[0].isidentifier():
+        syntax.append("a variable assignment")
     if syntax:
         return (
-            f"{_BASE}, not a string; this one uses shell syntax ({' '.join(syntax)}), and "
+            f"{_BASE}, not a string; this one uses shell syntax ({', '.join(syntax)}), and "
             "exec.run starts one program with no shell: no pipes, redirects, globs or "
             "variables. Send one argv list per program."
         )
