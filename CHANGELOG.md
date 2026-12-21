@@ -1244,8 +1244,8 @@ Everything since v0.4.0 (2026-09-14), 57 commits.
   editable checkout (`pip install -e ".[dev]"`) anyway so pip's record carries the new name.
   `v0.5.0` is the first tag that builds `tenish-daedalus`; `v0.4.0` builds `daedalus`.
 - **techne 0.18.2, under its new distribution name `tenish-techne`**
-  (tenishai/daedalus#152). The `techne` extra needs `tenish-techne[vectors]>=0.18.2` (was
-  `techne[vectors]>=0.17.0`), and `requirements-sources.txt` pins the `v0.18.2` tag. The import package and the `techne`
+  (tenishai/daedalus#152). The `techne` extra (new in this release, under Added) needs
+  `tenish-techne[vectors]>=0.18.2`, and `requirements-sources.txt` pins the `v0.18.2` tag. The import package and the `techne`
   command are unchanged. Run `pip uninstall techne` before reinstalling: pip treats the two
   names as unrelated projects and would leave the old one installed beside the new one.
   `docker/Dockerfile` installs and asserts 0.18.2, from a sibling checkout or an index.
