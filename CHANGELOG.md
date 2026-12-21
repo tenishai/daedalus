@@ -25,6 +25,14 @@ Issue and pull request numbers all refer to this repository, written in full.
   An operator's own `PI_CODING_AGENT_DIR` reaches pi only if listed; `engine.pi.agent_dir`
   is the usual way to set it.
 
+### Fixed
+
+- **A background revision pass no longer inherits the delegation depth of the task that started it.**
+  `asyncio.create_task` copies the caller's context, so a pass started from a teach or knowledge
+  task stamped its colleague re-ask with that task's depth plus one, and a deep parent chain could
+  get the re-ask refused. The pass now runs in an empty context: depth starts at the top, and its
+  events carry no task context id (issue 42).
+
 ## [0.16.1] — 2026-12-19
 
 The first published version that carries what is listed under 0.16.0 below: `tools.gateway` and the
