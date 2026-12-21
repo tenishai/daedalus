@@ -155,7 +155,8 @@ engine:                                 # used with --engine claude-code (§2.3b
                                         # A listed built-in no gate matches runs unasked;
                                         # one not listed is refused, gate or no gate.
                                         # pi's commands see daedalus's environment
-                                        # (minus the bridge token): keep secrets out of it.
+                                        # (the bridge token isn't inherited, but is
+                                        # readable from /proc): keep secrets out of it.
     on_denied: continue                 # continue | stop, when a gate denies a built-in
     # binary, model, agent_dir, cwd: optional; unset = `pi` on PATH, model.id, the
     # operator's ~/.pi/agent, and the directory daedalus started in

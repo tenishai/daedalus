@@ -8,15 +8,20 @@ extension into it, pi_gate.ts beside this file, which does two things:
   this process, so each call reaches EngineTurn.call_tool (allowlist, gates, provider). The
   URL, bearer token and server name go to the child in DAEDALUS_PI_MCP_*; the extension
   deletes the token from its environment once read, so the commands pi runs don't inherit it.
+  They can still read it from /proc/<pi pid>/environ (unsetenv doesn't change the kernel's
+  copy); it reaches only the tools call_tool already gates.
 - It holds every tool call, built-in or MCP, until this engine answers. pi waits with no
   timeout. The engine answers "allow", or "deny: <reason>" (which reaches the model as the
   tool's result); anything else blocks the call.
 
 The engine holds no policy (architect pattern 7bccb7380ff3cf03). Our own MCP tools are
-allowed at the hold, because call_tool gates them on the call. Every other tool goes to
-turn.approve under the name pi.<tool> (pi.bash), as the trace shows it; with approve=None
-nobody can approve, and it is denied. A built-in that turn.withheld says nobody could
-approve is left out of --tools, and the system prompt says so.
+allowed at the hold, because call_tool gates them on the call. A built-in this run passed
+in --tools goes to turn.approve under the name pi.<tool> (pi.bash), as the trace shows it;
+with approve=None nobody can approve, and it is denied. Anything else (an unreadable name,
+an unlisted or withheld built-in, another server's tool) is refused as not offered, without
+asking a gate. An approver that raises denies the call and is traced as engine_error. A
+built-in that turn.withheld says nobody could approve is left out of --tools, and the
+system prompt says so.
 
 Flags passed, and why:
 - --no-extensions, then -e pi_gate.ts and (only when the bundle has tools) -e
@@ -259,7 +264,13 @@ class PiEngine:
                 asked = {}
             tool = str(asked.get("tool", ""))
             tool_input = asked.get("input") if isinstance(asked.get("input"), dict) else {}
-            answer = await self._decide(turn, run, tool, tool_input, own, canonical, offered)
+            try:
+                answer = await self._decide(turn, run, tool, tool_input, own, canonical,
+                                            offered)
+            except Exception as exc:  # an approver failure must answer the hold, not hang it
+                turn.emit("engine_error", engine=self.name,
+                          error=f"approval failed: {type(exc).__name__}: {exc}"[:500])
+                answer = f"deny: approval failed ({type(exc).__name__}), so this call did not run"
             await send({"type": "extension_ui_response", "id": request["id"], "value": answer})
             if run.question is not None or run.stopped is not None:
                 await abort()
@@ -367,6 +378,10 @@ class PiEngine:
             refusal = f"{named}: nobody can approve it in this run"
         else:
             refusal = await turn.approve(named, tool_input)
+            if run.question is not None:  # the turn ended while we waited
+                return f"deny: {_ENDING}"
+            if run.stopped is not None:
+                return "deny: this run is stopping"
         if refusal is None:
             return "allow"
         turn.emit("permission_denied", name=named)
@@ -400,8 +415,12 @@ class PiEngine:
     @staticmethod
     async def _stop(proc) -> None:
         """Close pi's stdin and end it: TERM, then KILL after a grace period, to its
-        whole process group (the commands it started go too)."""
+        whole process group. That reaches pi's non-detached children (stdio MCP servers),
+        also when pi has already exited. pi's bash commands run detached, in their own
+        groups: pi kills them itself on TERM or stdin EOF, but not if it has to be KILLed."""
         if proc.returncode is not None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)  # pi is gone; its group may not be
             return
         with contextlib.suppress(Exception):
             if proc.stdin is not None:

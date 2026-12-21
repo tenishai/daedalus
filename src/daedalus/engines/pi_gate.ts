@@ -2,7 +2,8 @@
 //
 // 1. Registers the agent's own tools: daedalus's loopback MCP bridge, when the engine
 //    passes its URL, token and name in DAEDALUS_PI_MCP_*. The token is removed from the
-//    environment once read, so the tools pi runs (bash) don't inherit it.
+//    environment once read, so the tools pi runs (bash) don't inherit it. (They can still
+//    read pi's initial environment from /proc; the token reaches only gated tools.)
 // 2. Holds every tool call, built-in or MCP, until daedalus answers. In RPC mode
 //    ctx.ui.input() becomes an extension_ui_request on stdout and pi waits, with no
 //    timeout, for the matching extension_ui_response. Only the exact answer "allow" lets

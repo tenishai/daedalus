@@ -402,3 +402,54 @@ def test_a_token_budget_is_refused_with_pi(tmp_path):
 def test_a_pi_cwd_that_is_not_a_directory_fails_the_load(tmp_path):
     with pytest.raises(BundleError, match="engine.pi.cwd"):
         Agent(_bundle(tmp_path, "engine:\n  pi:\n    cwd: /no/such/dir\n"), engine="pi")
+
+
+# -- Prudence's round 1 on PR 348 ---------------------------------------------------
+
+
+async def test_an_approver_that_raises_denies_the_call_instead_of_hanging(tmp_path, monkeypatch):
+    binary = _fake_pi(tmp_path, [{"call": "bash", "input": {"command": "ls"}},
+                                 {"say": "carried on"}], monkeypatch)
+    events = []
+
+    async def approve(name, arguments):
+        raise RuntimeError("slack is down")
+
+    task = await asyncio.wait_for(
+        _engine(binary, builtin_tools=["bash"]).run(
+            _turn(tmp_path, approve=approve, events=events)), 20)
+    log = _log(tmp_path)
+    assert not any("ran" in r for r in log)
+    result = next(r for r in log if r.get("result") == "bash")
+    assert result["isError"] and "approval failed (RuntimeError)" in result["text"]
+    assert any(kind == "engine_error" and "slack is down" in f["error"] for kind, f in events)
+    assert task.agent_text() == "carried on"
+
+
+def _gone(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    try:  # reparented and not yet reaped: a zombie has already ended
+        return Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0] == "Z"
+    except OSError:
+        return False
+
+
+async def test_children_of_a_pi_that_exited_are_stopped_with_its_group(tmp_path):
+    pidfile = tmp_path / "helper.pid"
+    binary = tmp_path / "pi"
+    binary.write_text("#!/bin/sh\nsleep 300 </dev/null >/dev/null 2>&1 &\n"
+                      f'echo $! > "{pidfile}"\nexit 3\n')
+    binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
+    task = await _engine(binary).run(_turn(tmp_path))
+    assert "exit 3" in task.agent_text()
+    pid = int(pidfile.read_text())
+    for _ in range(40):
+        if _gone(pid):
+            break
+        await asyncio.sleep(0.05)
+    else:
+        os.kill(pid, 9)
+        raise AssertionError("pi's child outlived the turn")
