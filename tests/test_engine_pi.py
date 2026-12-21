@@ -15,7 +15,7 @@ import pytest
 from daedalus.agent import Agent
 from daedalus.bundle import Bundle, BundleError, PiSpec
 from daedalus.engines import EngineTurn
-from daedalus.engines.pi import PiEngine, gate_path
+from daedalus.engines.pi import _BASE_ENV, PiEngine, gate_path
 from daedalus.llm import SPEND_LIMIT_REPLY
 from daedalus.protocols import NoBudget, NoCheckpoints
 from daedalus.task import ReasonCode, Task, TaskState
@@ -85,6 +85,9 @@ def _turn(tmp_path, *, tools=(), approve: object = "unset", events=None, calls=N
 
 
 def _engine(binary: Path, **spec) -> PiEngine:
+    # The stand-in reads its script and log path from the environment, which pi gets
+    # only by name (engine.pi.env).
+    spec["env"] = ["FAKE_PI_SCRIPT", "FAKE_PI_LOG", *spec.get("env", [])]
     return PiEngine(PiSpec(binary=str(binary), **spec), model="gateway-model")
 
 
@@ -229,6 +232,40 @@ async def test_the_child_environment(tmp_path, monkeypatch):
     assert start["agent_dir"] == str(tmp_path / "agent")
     assert start["has_token"] is False  # no tools, no bridge
     assert {"prompt": "go"} in _log(tmp_path)
+
+
+async def test_pi_gets_only_the_basics_and_the_names_the_bundle_lists(tmp_path, monkeypatch):
+    binary = _fake_pi(tmp_path, [{"say": "ok"}], monkeypatch)
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-daedalus-own")
+    monkeypatch.setenv("LITELLM_API_KEY", "sk-daedalus-own")
+    monkeypatch.setenv("GATEWAY_KEY", "sk-for-pi")
+    monkeypatch.setenv("HTTPS_PROXY", "http://egress:4750")
+    task = await _engine(binary, env=["GATEWAY_KEY"]).run(_turn(tmp_path))
+    assert task.state is TaskState.COMPLETED
+    seen = set(_log(tmp_path)[0]["env"])
+    assert "SLACK_BOT_TOKEN" not in seen and "LITELLM_API_KEY" not in seen
+    assert {"GATEWAY_KEY", "HTTPS_PROXY", "PATH", "HOME"} <= seen
+
+
+def test_the_environment_is_built_from_names_not_copied():
+    engine = PiEngine(PiSpec(env=["GATEWAY_KEY", "NOT_SET_HERE"], agent_dir="~/pi-agent"),
+                      model="m")
+    env = engine.environment()
+    expected = {n for n in (*_BASE_ENV, "GATEWAY_KEY") if n in os.environ}
+    assert set(env) == expected | {"DAEDALUS_ENGINE_CHILD", "PI_OFFLINE", "PI_CODING_AGENT_DIR"}
+    assert env["PI_CODING_AGENT_DIR"] == os.path.expanduser("~/pi-agent")
+
+
+def test_the_engine_own_variables_win_over_a_listed_name(monkeypatch):
+    monkeypatch.setenv("PI_OFFLINE", "0")
+    env = PiEngine(PiSpec(env=["PI_OFFLINE"]), model="m").environment()
+    assert env["PI_OFFLINE"] == "1"
+
+
+@pytest.mark.parametrize("bad", ["", "A=B", "GH_*", "has space", "1ST"])
+def test_engine_pi_env_takes_only_variable_names(bad):
+    with pytest.raises(ValueError, match="variable names"):
+        PiSpec(env=[bad])
 
 
 async def test_pi_gets_the_system_prompt_whole_and_no_prefix_hash_is_reported(

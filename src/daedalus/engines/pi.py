@@ -32,10 +32,14 @@ Flags passed, and why:
   nothing from the working folder (AGENTS.md, CLAUDE.md, .pi/) reaches the agent.
 - --no-session: daedalus keeps the history; each turn starts pi fresh.
 - --system-prompt <file>: the persona replaces pi's default coding prompt.
-- env: the operator's own, plus DAEDALUS_ENGINE_CHILD=1 (hook recursion guard),
-  PI_OFFLINE=1 (no startup version check or model catalog refresh), and
+- env: an allowlist, never daedalus's whole environment (issue 350). pi gets _BASE_ENV
+  and the names in engine.pi.env, when set, plus DAEDALUS_ENGINE_CHILD=1 (hook recursion
+  guard), PI_OFFLINE=1 (no startup version check or model catalog refresh), and
   PI_CODING_AGENT_DIR when engine.pi.agent_dir is set. No credential is injected: pi reads
-  its provider keys from its own config dir and environment.
+  its provider keys from its own config dir and from the variables the bundle names.
+  Everything pi gets, its commands get too. The allowlist keeps daedalus's own secrets
+  out; it is not a boundary, because pi runs as daedalus's user and can read
+  /proc/<daedalus pid>/environ like any process of that user (see tools/exec.py).
 
 Not honoured (pi runs the whole loop): checkpoints, a token budget (refused at load, as
 for claude-code), on_exhausted, on_truncated, context_tokens, max_repeats,
@@ -69,6 +73,19 @@ from daedalus.engines.litellm import _munge
 from daedalus.llm import SPEND_LIMIT_REPLY, is_spend_refusal
 from daedalus.task import ReasonCode, Task, TaskState
 from daedalus.tools.ask import ASK_TOOL, BLANK_QUESTION, question_of
+
+# Always passed to pi when set: what a Node program and the shell commands it runs need
+# to work, and no variable whose job is to hold a credential. Proxies and CA bundles are
+# here because a deny-by-default egress proxy (ergon's render) is how pi reaches its model
+# at all. A proxy URL can carry user:password, and then pi's commands can read it, as
+# they can read a provider key listed in engine.pi.env.
+_BASE_ENV = (
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
+    "TMPDIR", "TERM",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+    "http_proxy", "https_proxy", "no_proxy", "all_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+)
 
 GATE_TITLE = "daedalus-approve"  # must match TITLE in pi_gate.ts
 _ENDING = "[Not run: this turn is ending, because ask.person was called.]"
@@ -165,6 +182,16 @@ class PiEngine:
             cmd += ["--model", self.model]
         return cmd
 
+    def environment(self) -> dict[str, str]:
+        """pi's environment: the basics and the names the bundle lists, taken from ours
+        when set, then the engine's own variables (which win over a listed name)."""
+        names = [*_BASE_ENV, *self.spec.env]
+        env = {name: os.environ[name] for name in names if name in os.environ}
+        env.update(DAEDALUS_ENGINE_CHILD="1", PI_OFFLINE="1")
+        if self.spec.agent_dir:
+            env["PI_CODING_AGENT_DIR"] = str(Path(self.spec.agent_dir).expanduser())
+        return env
+
     def _cwd(self, turn: EngineTurn) -> str | None:
         if turn.workspace is not None:
             return str(turn.workspace)
@@ -207,9 +234,7 @@ class PiEngine:
                     f.write(system)
                 cmd = self.command(turn, prompt_file=prompt_file, builtins=builtins,
                                    server=bridge.server_name if bridge else None)
-                env = {**os.environ, "DAEDALUS_ENGINE_CHILD": "1", "PI_OFFLINE": "1"}
-                if self.spec.agent_dir:
-                    env["PI_CODING_AGENT_DIR"] = str(Path(self.spec.agent_dir).expanduser())
+                env = self.environment()
                 if bridge is not None:
                     env.update(DAEDALUS_PI_MCP_URL=bridge.url, DAEDALUS_PI_MCP_TOKEN=bridge.token,
                                DAEDALUS_PI_MCP_NAME=bridge.server_name)

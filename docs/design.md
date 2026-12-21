@@ -155,9 +155,13 @@ engine:                                 # used with --engine claude-code (§2.3b
     builtin_tools: [read, bash]         # pi built-ins, each gated as pi.<tool>; default none.
                                         # A listed built-in no gate matches runs unasked;
                                         # one not listed is refused, gate or no gate.
-                                        # pi's commands see daedalus's environment
-                                        # (the bridge token isn't inherited, but is
-                                        # readable from /proc): keep secrets out of it.
+    env: [GATEWAY_KEY]                  # variables pi gets beyond the basics in pi.py's
+                                        # _BASE_ENV (PATH, HOME, user and shell, locale, TZ,
+                                        # temp dir, terminal, proxies, CA bundles); nothing
+                                        # else of daedalus's environment reaches pi or its
+                                        # commands. They can read every name listed here, a
+                                        # proxy URL's user:password, and anything of
+                                        # daedalus's user under /proc.
     on_denied: continue                 # continue | stop, when a gate denies a built-in
     # binary, model, agent_dir, cwd: optional; unset = `pi` on PATH, model.id, the
     # operator's ~/.pi/agent, and the directory daedalus started in
