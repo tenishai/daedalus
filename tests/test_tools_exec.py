@@ -44,10 +44,40 @@ async def test_runs_in_the_first_root_by_default_and_in_a_cwd_under_it(root):
     assert str((root / "sub").resolve()) in await run(provider, command=here, cwd=str(root / "sub"))
 
 
-@pytest.mark.parametrize("command", ["echo hi", [], ["echo", 3], None])
+@pytest.mark.parametrize("command", [[], ["echo", 3], None, 5])
 async def test_the_command_must_be_a_non_empty_argv_list(root, command):
     with pytest.raises(ValueError, match="non-empty list of strings"):
         await run(ExecToolProvider([str(root)]), command=command)
+
+
+@pytest.mark.parametrize(
+    ("command", "hint"),
+    [
+        ("python -m pytest -q tests", '["python", "-m", "pytest", "-q", "tests"]'),
+        ('echo "two words"', '["echo", "two words"]'),
+        ('["python", "-m", "pytest"]', 'send the list itself: ["python", "-m", "pytest"]'),
+        ("cat a.txt | wc -l", "shell syntax (|)"),
+        ("ls > out.txt", "shell syntax (>)"),
+        ("ls *.py", "shell syntax (*)"),
+        ("echo $HOME", "shell syntax ($)"),
+        ('echo "unterminated', "could not be split into arguments"),
+        ("   ", "got an empty one"),
+    ],
+)
+async def test_a_shell_string_is_still_refused_but_the_error_shows_the_argv(root, command, hint):
+    with pytest.raises(ValueError, match="non-empty list of strings") as caught:
+        await run(ExecToolProvider([str(root)]), command=command)
+    assert hint in str(caught.value)
+
+
+async def test_a_string_is_never_run_even_when_it_splits_cleanly(root):
+    # Option 2 of the issue (accept a JSON-encoded list) was not taken: a string stays refused.
+    marker = root / "ran"
+    with pytest.raises(ValueError):
+        await run(ExecToolProvider([str(root)]), command=f"touch {marker}")
+    with pytest.raises(ValueError):
+        await run(ExecToolProvider([str(root)]), command=f'["touch", "{marker}"]')
+    assert not marker.exists()
 
 
 async def test_a_cwd_outside_the_roots_is_refused(root, tmp_path_factory):

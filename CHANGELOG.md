@@ -25,6 +25,14 @@ Issue and pull request numbers all refer to this repository, written in full.
   An operator's own `PI_CODING_AGENT_DIR` reaches pi only if listed; `engine.pi.agent_dir`
   is the usual way to set it.
 
+### Changed
+
+- **`exec.run` tells a model what to send when it passes a string.** The error for a `command`
+  that is a string still refuses it (no pipes, redirects or globs), but now shows the argv list
+  it would have meant, `["python", "-m", "pytest", "-q"]`, or the list itself when the string
+  was a JSON-encoded list. A string that uses shell syntax, or cannot be split, says so instead
+  of offering an argv. Strings are not accepted, JSON-encoded or not (issue 122).
+
 ## [0.16.1] — 2026-12-19
 
 The first published version that carries what is listed under 0.16.0 below: `tools.gateway` and the

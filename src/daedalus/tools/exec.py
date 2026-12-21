@@ -28,7 +28,9 @@ Network egress is not controlled here (daedalus#114).
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import shlex
 import signal
 import time
 from dataclasses import dataclass
@@ -40,6 +42,41 @@ _DEFAULT_TIMEOUT = 300
 _DEFAULT_MAX_OUTPUT = 20_000  # bytes kept per stream: half head, half tail
 _DRAIN_AFTER_EXIT = 2.0  # seconds to collect output once the process has exited
 _EXIT_POLL = 0.05
+
+
+_SHELL_SYNTAX = frozenset("|&;<>$`*?~(){}[]!#\\")
+_BASE = "command must be a non-empty list of strings"
+
+
+def _bad_command(command: object) -> str:
+    """The refusal for a `command` that is not an argv list, shaped to save the model a step.
+
+    A string stays refused (no pipes, redirects or globs, daedalus#122), but the error says
+    what to send instead: the argv it would have meant when it splits cleanly, a JSON-encoded
+    list as the plain list, and otherwise why it cannot be converted.
+    """
+    if not isinstance(command, str):
+        return f"{_BASE}; got {type(command).__name__ if command is not None else 'nothing'}"
+    try:
+        decoded = json.loads(command)
+    except ValueError:
+        decoded = None
+    if isinstance(decoded, list) and decoded and all(isinstance(a, str) for a in decoded):
+        return f"{_BASE}, not a JSON string of one; send the list itself: {json.dumps(decoded)}"
+    try:
+        argv = shlex.split(command)
+    except ValueError as exc:
+        return f"{_BASE}, not a string; this one could not be split into arguments ({exc})"
+    if not argv:
+        return f"{_BASE}, not a string; got an empty one"
+    syntax = sorted({ch for arg in argv for ch in arg if ch in _SHELL_SYNTAX})
+    if syntax:
+        return (
+            f"{_BASE}, not a string; this one uses shell syntax ({' '.join(syntax)}), and "
+            "exec.run starts one program with no shell: no pipes, redirects, globs or "
+            "variables. Send one argv list per program."
+        )
+    return f"{_BASE}, not a string; send {json.dumps(argv)}"
 
 
 @dataclass
@@ -251,7 +288,7 @@ class ExecToolProvider:
             or not command
             or not all(isinstance(arg, str) for arg in command)
         ):
-            raise ValueError("command must be a non-empty list of strings")
+            raise ValueError(_bad_command(command))
         if self.commands and command[0] not in self.commands:
             raise PermissionError(
                 f"{command[0]!r} is not an allowed program (allowed: {', '.join(self.commands)})"
