@@ -25,6 +25,17 @@ Issue and pull request numbers all refer to this repository, written in full.
   An operator's own `PI_CODING_AGENT_DIR` reaches pi only if listed; `engine.pi.agent_dir`
   is the usual way to set it.
 
+### Fixed
+
+- **`daedalus run -v` shows the events it used to drop.** A failed wrap-up (with its error, now
+  kept to 500 characters), the context limit, a repeated-call stop, a task timeout, a refused or
+  failing tool provider, journal and learnings errors, and what teach, knowledge and tool
+  writes stored all print a line. The learnings and guardrails gate decisions print too, so
+  all five operator lanes show which `sub` reached them. An event with no line of its own
+  prints `[event] <type>` and its numbers instead of nothing. The stop message for a model
+  stuck repeating a call now says to rephrase the ask rather than offering to raise the limit,
+  which would only let it loop longer (issues 101 and 284).
+
 ## [0.16.1] — 2026-12-19
 
 The first published version that carries what is listed under 0.16.0 below: `tools.gateway` and the

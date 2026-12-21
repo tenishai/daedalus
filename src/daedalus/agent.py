@@ -98,6 +98,12 @@ from daedalus.tools import workspace
 log = logging.getLogger(__name__)
 
 
+#: The operator-only lanes, the `lane` argument of Agent._operator_gate. `run -v` builds
+#: its gate-event names from this, so a new lane renders by being added here
+#: (tests/test_cli.py checks the list against the calls).
+OPERATOR_LANES = ("teach", "learnings", "knowledge", "tool", "guardrails")
+
+
 def usage_text(summary: dict) -> str:
     """`engine=… model=… turns=… input=… output=… cache_read=… cache_write=…`
     from RunRecord.usage_summary(), for the log line and the -v printer."""
