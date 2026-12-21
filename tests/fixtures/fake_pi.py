@@ -68,7 +68,8 @@ async def main():
          "has_token": "DAEDALUS_PI_MCP_TOKEN" in os.environ,
          "offline": os.environ.get("PI_OFFLINE"),
          "agent_dir": os.environ.get("PI_CODING_AGENT_DIR"),
-         "child": os.environ.get("DAEDALUS_ENGINE_CHILD")})
+         "child": os.environ.get("DAEDALUS_ENGINE_CHILD"),
+         "env": sorted(os.environ)})
     script = json.loads(os.environ.get("FAKE_PI_SCRIPT", "[]"))
     reader = asyncio.StreamReader()
     loop = asyncio.get_running_loop()
