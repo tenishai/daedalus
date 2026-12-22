@@ -26,6 +26,11 @@ def test_golden_bundle_loads(monkeypatch):
     assert spec.tools.provider == "none"
     assert spec.tools.compact.at_tokens == 40000 and spec.tools.compact.keep_recent == 4
     assert spec.tools.compact.min_chars == 1000
+    assert spec.tools.defer_over == 10 and spec.tools.router_timeout == 3
+    assert spec.tools.services == {
+        "metrics": "Dashboards, monitors and time series.",
+        "tracker": "Issues, their comments and their status.",
+    }
     assert spec.memory.personal == "none"
     assert spec.approvals.ceiling.write is False
     assert spec.approvals.gates[0].match == "files.write"
