@@ -1,7 +1,7 @@
 ---
 card: arch-card:daedalus-approvals
-updated: 2026-12-19
-anchor: src/daedalus/agent.py sha=c1f8ebce0366785305e136d28654cd93bdb15a3b
+updated: 2026-12-21
+anchor: src/daedalus/agent.py sha=632f260f14d177043643dbbaece4e4eb20102249
 anchor: src/daedalus/enforcement.py sha=9202b30b154038975678d6766418e076634744ad
 ---
 # approvals — what a model may call, and what a reply may say

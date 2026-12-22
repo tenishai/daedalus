@@ -513,9 +513,9 @@ async def test_clock_tells_the_model_to_state_today_before_a_relative_date(monke
         "Monday 2026-10-12, Sunday 2026-10-11, Saturday 2026-10-10, Friday 2026-10-09, "
         "Thursday 2026-10-08, Wednesday 2026-10-07\n"
         "Before you reason about any relative date (yesterday, last Tuesday, two weeks ago), "
-        "write out today's date and weekday from the lines above, and read the date from the "
-        "list instead of counting. When you build a search window or filter from a relative "
-        "date, say the dates you are using."
+        "write out today's date and weekday from the lines above. For a day in the past week, "
+        "read the date from the list instead of counting. When you build a search window or "
+        "filter from a relative date, say the dates you are using."
     ) in system
 
 

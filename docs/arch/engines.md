@@ -2,7 +2,7 @@
 card: arch-card:daedalus-engines
 updated: 2026-12-21
 anchor: src/daedalus/engines/base.py sha=f3963f75895e3f047f1bda1736c1365818e4d982
-anchor: src/daedalus/engines/litellm.py sha=0b3eea9288821baddb1f38799bee9ed8708d93ac
+anchor: src/daedalus/engines/litellm.py sha=0d2ccc74d8a28930bf7fbaa520a0c878f9b6db2e
 anchor: src/daedalus/engines/claude_code.py sha=b6ec69a53dd78b5a0fd0d594cfae778e93aff425
 anchor: src/daedalus/engines/bridge.py sha=5d3731ab2998480a424b25c534d5e0794b874884
 anchor: src/daedalus/engines/pi.py sha=545cbab5088384a3b185a64ac77f2771edd19595
