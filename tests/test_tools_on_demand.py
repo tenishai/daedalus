@@ -6,6 +6,7 @@ sends, so what is checked is the request as the real client hands it to litellm.
 Nothing reaches the network, and no model is asked anything here.
 """
 
+import asyncio
 import copy
 import hashlib
 import json
@@ -19,8 +20,16 @@ from daedalus.agent import Agent, _with_services_index
 from daedalus.bundle import AgentSpec, Bundle, BundleError
 from daedalus.task import Message, Task
 from daedalus.tools.compose import MultiToolProvider
-from daedalus.tools.open import MAX_OPEN, Deferral, OpenServices, split
-from tests.fakes import FakeTools, RecordingApprover
+from daedalus.tools.open import (
+    MAX_OPEN,
+    Deferral,
+    OpenServices,
+    router_picks,
+    router_question,
+    split,
+)
+from tests.fakes import FakeTools, RecordingApprover, ScriptedLLM
+from tests.test_filter import LinesStore
 
 MARK = {"type": "ephemeral"}
 CLAUDE = "anthropic/claude-sonnet-4-5"
@@ -90,15 +99,25 @@ def opening(*services: str):
 @pytest.fixture
 def sent(monkeypatch):
     """Patch litellm.acompletion and stop the clock. The list holds a deep copy of
-    each call's kwargs; `script` holds the replies still to give (then "done")."""
+    each call's kwargs to the agent's model; `script` holds the replies still to give
+    (then "done"). A call to the helper model is kept apart, in `helper`, and is
+    answered with `router`: the text of its answer, or an async function to await."""
     import litellm
 
     class Sent(list):
         script: list = []
+        router = "[]"
+
+        def __init__(self):
+            super().__init__()
+            self.helper: list[dict] = []
 
     calls = Sent()
 
     async def fake(**kwargs):
+        if kwargs["model"] == HELPER:
+            calls.helper.append(copy.deepcopy(kwargs))
+            return _reply(calls.router) if isinstance(calls.router, str) else await calls.router()
         calls.append(copy.deepcopy(kwargs))
         return calls.script.pop(0) if calls.script else _reply()
 
@@ -257,6 +276,7 @@ async def test_without_a_deferral_the_request_is_byte_for_byte_what_0_18_0_sent(
     assert [e["prefix_hash"] for e in usage] == [HASH_0_18_0, HASH_0_18_0]
     assert all(set(e) == USAGE_0_18_0 for e in usage)
     assert not of(events, "tools_deferred") and not of(events, "tools_routed")
+    assert sent.helper == []
     assert "## Services" not in system_text(sent[0])
 
 
@@ -620,3 +640,262 @@ def test_the_verbose_printer_names_the_services_that_wait_and_the_ones_opened():
     assert rendered(waiting) == "  [tools] opened on demand: metrics (2), pager (3); open: pager\n"
     opened = {"type": "tools_opened", "services": ["metrics"], "by": "call"}
     assert rendered(opened) == "  [tools] opened metrics (by call)\n"
+    routed = {"type": "tools_routed", "outcome": "ok", "picks": ["metrics"], "opened": []}
+    assert rendered(routed) == "  [tools] router: ok, picked metrics\n"
+    assert rendered({"type": "tools_routed", "outcome": "timeout", "picks": []}) == (
+        "  [tools] router: timeout\n"
+    )
+
+
+# --- the router --------------------------------------------------------------------------
+
+ROUTED = ON + "  router_timeout: 2\n"
+WITH_HELPER = f"  helper: {HELPER}\n"
+
+
+async def test_the_routers_picks_are_open_before_the_first_model_call(tmp_path, sent):
+    # The answer carries words beside the list: only the names are used.
+    sent.router = 'These two: ["tracker", "billing"] ROUTER-WORDS'
+    agent = make_agent(tmp_path / "routed", tools=ROUTED, model=WITH_HELPER)
+    plain = make_agent(tmp_path / "plain", tools=ON)
+
+    events = await run(agent)
+    await run(plain)
+
+    routed, unrouted = sent
+    assert names(routed) == ["files__read", "tools__open", "tracker__get_issue", "tracker__search"]
+    assert names(unrouted) == ["files__read", "tools__open"]
+    # `billing` is no service of this agent's, so it opened nothing.
+    assert of(events, "tools_routed") == [
+        {"type": "tools_routed", "outcome": "ok", "picks": ["tracker"], "opened": ["tracker"]}
+    ]
+    assert of(events, "tools_opened") == [
+        {"type": "tools_opened", "services": ["tracker"], "by": "router"}
+    ]
+    # Nothing the helper model wrote is in the request: the messages are the ones
+    # an agent with no router sends, and so is everything up to tools.open.
+    assert "ROUTER-WORDS" not in json.dumps(routed)
+    assert routed["messages"] == unrouted["messages"]
+    assert routed["tools"][:2] == unrouted["tools"]
+
+
+async def test_the_router_is_asked_with_the_service_lines_the_message_and_the_exchange_before(
+    tmp_path, sent
+):
+    agent = make_agent(tmp_path, tools=ROUTED, model=WITH_HELPER)
+    long = "why is the checkout monitor red? " + "x" * 1500 + "PAST-THE-CUT"
+    task = Task(
+        history=[
+            Message(role="user", text="an older question", sender="U1"),
+            Message(role="agent", text="an older answer"),
+            Message(role="user", text="what broke last night?", sender="U1"),
+            Message(role="agent", text="The deploy at 02:10."),
+            Message(role="user", text=long, sender="U1"),
+        ]
+    )
+
+    await run(agent, task)
+
+    asked, = sent.helper
+    assert asked["model"] == HELPER and "tools" not in asked
+    assert asked["max_tokens"] == agent._router_llm.max_tokens_sent
+    system, user = asked["messages"]
+    assert system_text(asked).endswith(
+        "Services:\n"
+        "- metrics: Dashboards, monitors and time series.\n"
+        "- tracker: Issues, their comments and their status."
+    )
+    assert "JSON list of at most 3 service names" in system_text(asked)
+    assert user["content"] == (
+        "The exchange before it:\n"
+        "Person: what broke last night?\n"
+        "Assistant: The deploy at 02:10.\n\n"
+        "The newest message:\n" + long[:1500]
+    )
+    assert "older" not in json.dumps(asked) and "PAST-THE-CUT" not in json.dumps(asked)
+    # Thinking is off for the helper model, as for the memory filter's.
+    assert agent._router_llm.thinking_kwargs == agent._side_client(HELPER).thinking_kwargs
+    assert router_question({"a": ""}, "hi", [])[1]["content"] == "The newest message:\nhi"
+
+
+def test_the_routers_answer_is_at_most_three_services_it_was_given():
+    services = dict.fromkeys(["a", "b", "c", "d"], "")
+
+    assert router_picks('["a", "b", "c", "d"]', services) == ["a", "b", "c"]
+    assert router_picks('```json\n["d", "zzz", "d", 7]\n```', services) == ["d"]
+    assert router_picks("[]", services) == []
+    # The list is read wherever it sits in the answer.
+    assert router_picks('{"services": ["b"]}', services) == ["b"]
+    for text in ("", "a and b", '{"services": "a"}', "[a, b]", '"a"'):
+        assert router_picks(text, services) is None
+
+
+async def test_the_routers_call_is_a_usage_event_of_its_own_kind_and_no_turn_of_the_task(
+    tmp_path, sent
+):
+    sent.router = '["metrics"]'
+    agent = make_agent(tmp_path, tools=ROUTED, model=WITH_HELPER)
+
+    events = await run(agent)
+
+    routers = [e for e in of(events, "usage") if e.get("kind")]
+    assert routers == [
+        {
+            "type": "usage", "kind": "router", "model": HELPER, "input_tokens": 10,
+            "output_tokens": 5, "cache_read_input_tokens": None,
+            "cache_creation_input_tokens": None,
+        }
+    ]
+    # The task's own record counts the agent's model: one call, its tokens.
+    summary, = of(events, "task_usage")
+    assert (summary["model"], summary["turns"], summary["input"]) == (CLAUDE, 1, 10)
+
+
+async def test_a_router_that_is_late_opens_nothing_and_the_task_goes_on(tmp_path, sent):
+    cancelled = []
+
+    async def never():
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    sent.router = never
+    agent = make_agent(
+        tmp_path, tools=ON + "  router_timeout: 0.05\n", model=WITH_HELPER
+    )
+
+    events = await run(agent)
+
+    first, = sent
+    assert names(first) == ["files__read", "tools__open"]
+    assert of(events, "tools_routed") == [
+        {"type": "tools_routed", "outcome": "timeout", "picks": [], "opened": []}
+    ]
+    assert cancelled == [True]
+    assert not [e for e in of(events, "usage") if e.get("kind")]
+    assert of(events, "task_usage")[0]["turns"] == 1
+
+
+async def boom():
+    raise RuntimeError("the helper model is down")
+
+
+@pytest.mark.parametrize(
+    "router, routed",
+    [
+        ("tracker, I think", {"outcome": "unparsed"}),
+        ('{"service": "tracker"}', {"outcome": "unparsed"}),
+        ('["billing"]', {"outcome": "ok"}),
+        (boom, {"outcome": "error", "error": f"{HELPER}: the helper model is down"}),
+    ],
+    ids=["prose", "an object", "no such service", "the call failed"],
+)
+async def test_a_router_answer_that_names_no_service_opens_nothing(tmp_path, sent, router, routed):
+    sent.router = router
+    agent = make_agent(tmp_path, tools=ROUTED, model=WITH_HELPER)
+
+    events = await run(agent)
+
+    first, = sent
+    assert names(first) == ["files__read", "tools__open"]
+    assert of(events, "tools_routed") == [
+        {"type": "tools_routed", "picks": [], "opened": [], **routed}
+    ]
+    assert not of(events, "tools_opened")
+
+
+@pytest.mark.parametrize(
+    "tools, model",
+    [
+        (ROUTED, ""),  # no helper model
+        ("  defer_over: 5\n", WITH_HELPER),  # no line for any service
+        (ON + "  router_timeout: 0\n", WITH_HELPER),  # switched off
+        (LINES, WITH_HELPER),  # nothing is deferred
+    ],
+    ids=["no helper", "no lines", "timeout 0", "no defer_over"],
+)
+async def test_there_is_no_router_without_a_deferral_a_helper_lines_and_time(
+    tmp_path, sent, tools, model
+):
+    agent = make_agent(tmp_path, tools=tools, model=model)
+
+    events = await run(agent)
+
+    assert agent._router_llm is None
+    assert sent.helper == [] and not of(events, "tools_routed")
+
+
+async def test_the_router_is_not_asked_again_after_a_listing_that_deferred_nothing(
+    tmp_path, sent
+):
+    # Six tools are not over six: every definition is sent, so there is nothing to open.
+    agent = make_agent(tmp_path, tools="  defer_over: 6\n" + LINES, model=WITH_HELPER)
+
+    events = await run(agent, ask(), ask(), ask())
+
+    assert len(sent.helper) <= 1  # the first task could not know
+    assert not of(events, "tools_routed")
+    assert all(names(call) == names(sent[0]) and len(names(call)) == 7 for call in sent)
+
+
+@pytest.mark.parametrize("engine", ["claude-code", "pi"])
+async def test_another_engine_has_no_router(tmp_path, sent, engine):
+    agent = make_agent(tmp_path, tools=ROUTED, model=WITH_HELPER, engine=engine)
+    agent._engine = Capture
+
+    await agent.handle_task(ask())
+
+    assert agent._router_llm is None and sent.helper == []
+
+
+# --- the helper model and the memory filter -----------------------------------------------
+
+FILTER = "memory:\n  personal: techne\n  record_turns: true\n  filter: true\n"
+
+
+@pytest.mark.parametrize(
+    "filter_model, model, asked",
+    [
+        ("  filter_model: openai/small-filter\n", WITH_HELPER, "openai/small-filter"),
+        ("", WITH_HELPER, HELPER),
+        ("", "", CLAUDE),
+    ],
+    ids=["filter_model", "helper", "the agent's own"],
+)
+def test_the_memory_filter_asks_filter_model_then_the_helper_then_the_agents_model(
+    tmp_path, filter_model, model, asked
+):
+    from daedalus.memory.filter import ANSWER_TOKENS
+
+    agent = make_agent(tmp_path, model=model, extra=FILTER + filter_model, memory=LinesStore([]))
+
+    client = agent._filter_lane.llm
+    assert client.model == asked
+    assert client.max_tokens == ANSWER_TOKENS
+    assert client is agent._side_client(asked)
+
+
+def test_a_client_handed_to_the_agent_is_the_filters_unless_the_bundle_names_a_model(tmp_path):
+    given = ScriptedLLM()
+    plain = make_agent(tmp_path / "plain", extra=FILTER, memory=LinesStore([]), llm=given)
+    named = make_agent(
+        tmp_path / "named", model=WITH_HELPER, extra=FILTER, memory=LinesStore([]), llm=given
+    )
+
+    assert plain._filter_lane.llm is given
+    assert named._filter_lane.llm.model == HELPER
+
+
+def test_the_router_and_the_filter_share_the_helper_models_client(tmp_path):
+    agent = make_agent(
+        tmp_path, tools=ROUTED, model=WITH_HELPER, extra=FILTER, memory=LinesStore([])
+    )
+
+    assert agent._router_llm is agent._filter_lane.llm
+
+
+def test_a_tier_word_is_not_a_helper_model(tmp_path):
+    with pytest.raises(BundleError, match="model.helper is the tier 'fast'"):
+        make_agent(tmp_path, model="  helper: fast\n")

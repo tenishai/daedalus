@@ -186,6 +186,10 @@ _EVENT_LINES = {
     "tools_opened": lambda e: (
         f"[tools] opened {', '.join(e.get('services') or [])} (by {e.get('by')})"
     ),
+    "tools_routed": lambda e: (
+        f"[tools] router: {e.get('outcome')}"
+        + (f", picked {', '.join(e['picks'])}" if e.get("picks") else "")
+    ),
 }
 
 #: Events -v deliberately leaves out: `usage` is per model call (the task's total is

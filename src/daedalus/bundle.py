@@ -740,8 +740,9 @@ class MemorySpec(_WarnExtra):
     # matches. An empty list names nobody.
     trusted: list[str] | None = None
     # The model the filter asks, as a litellm model id on the same endpoint and
-    # key as `model`. Absent (the default) = the agent's own model. The answer
-    # is a short list, so a smaller model of the same family is usually enough.
+    # key as `model`. Absent (the default) = `model.helper` when the bundle names
+    # one, else the agent's own model. The answer is a short list, so a smaller
+    # model of the same family is usually enough.
     filter_model: str | None = None
     # Run memory upkeep on a timer inside the runtime (#315): a conversation
     # nobody has added to for hours gets its closing pass, rows that say the

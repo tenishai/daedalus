@@ -168,7 +168,10 @@ class RunRecorder:
                     break
             else:
                 self._denied.append(name)
-        elif kind == "usage":
+        elif kind == "usage" and not event.get("kind"):
+            # An engine's model call. A `usage` event that names a `kind` is a
+            # question asked beside the task of another model (the tools router),
+            # not a turn of this run: the record's model and totals are the engine's.
             self._usage.append(Usage(**{f: event.get(f) for f in _USAGE_FIELDS}))
         elif kind == "engine_finished":
             self._finished = event

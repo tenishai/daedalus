@@ -499,6 +499,9 @@ class Agent:
         self.memory = memory if memory is not None else self._memory_from_spec()
         # The bundle's `memory.trusted`, ready to match; None without a list.
         self._trusted = trusted_ids(self.bundle.spec.memory.trusted)
+        # Clients for the short questions asked beside a task, by model id: the memory
+        # filter and the tools router share one when they ask the same model.
+        self._side_clients: dict = {}
         self._filter_lane = self._filter_lane_from_spec(given=llm_given)
         # Turns running now: the upkeep timer does not start a pass during one.
         self._turns_running = 0
@@ -509,6 +512,11 @@ class Agent:
         from daedalus.tools.open import OpenServices
 
         self._open_services = OpenServices()
+        # The client the tools router asks (model.helper), or None for no router, and
+        # whether the last listing was split: when it was not, the router has nothing
+        # to open and is not asked. None = no listing yet.
+        self._router_llm = self._router_llm_from_spec()
+        self._deferring: bool | None = None
         # At load whenever it is set, not only when a root uses {workspace}: the Claude
         # Code engine runs in the workspace too (Prudence on PR 248).
         self._workspace_parent()
@@ -597,6 +605,13 @@ class Agent:
         set itself."""
         model = self.bundle.spec.model
         cc = self.bundle.spec.engine.claude_code
+        if model.helper in TIER_NAMES:
+            # A tier names an endpoint and an engine as well as a model; the helper
+            # is asked on the agent's own endpoint, so it has to be a model there.
+            raise BundleError(
+                f"model.helper is the tier {model.helper!r}; it takes a model id, on the "
+                "same endpoint and key as model.id"
+            )
         if explicit_engine == "scripted":
             # Never calls a model, so a tier needs no tiers file (#227).
             return Resolution(tier=None, used=None, engine="scripted", id=model.id, source="id")
@@ -1140,7 +1155,15 @@ class Agent:
         query = task.metadata.get(RECALL_KEY)
         if not (isinstance(query, str) and query.strip()):
             query = task.user_text()
-        recalled, kept = await self._read_memory(query, speaker)
+        # Asked while memory is read, answered by the time the tools are listed
+        # (_open_routed), so the helper model's time is not added to the task's.
+        routing = self._start_router(task)
+        try:
+            recalled, kept = await self._read_memory(query, speaker)
+        except BaseException:
+            if routing is not None:
+                routing.cancel()
+            raise
         if recalled:
             self._emit("recall", count=len(recalled))
         # The per-answer colleague limits (#149) start HERE, after the system-task
@@ -1155,11 +1178,13 @@ class Agent:
         tools_token = current_turn_tools.set(turn_tools)
         try:
             result = await self._loop(
-                task, self._messages(task, recalled, notices=pre.notices, kept=kept)
+                task, self._messages(task, recalled, notices=pre.notices, kept=kept), routing
             )
         finally:
             current_recorder.reset(token)
             current_turn_tools.reset(tools_token)
+            if routing is not None:
+                routing.cancel()  # a no-op once it has answered
         record = recorder.record()
         _log_usage(record)
         # One per task, after the recorder is reset, so the record never sees
@@ -1258,9 +1283,10 @@ class Agent:
     def _filter_lane_from_spec(self, *, given: bool):
         """The lane that reads recorded conversations for what to keep (#316),
         or None: the bundle did not ask (`memory.filter`), turns are not
-        recorded, or the store cannot keep by weight. It asks the agent's own
-        model with thinking off and a short answer, or `memory.filter_model`
-        on the same endpoint; a client handed to the Agent is used as it is."""
+        recorded, or the store cannot keep by weight. It asks, with thinking off
+        and a short answer, `memory.filter_model`, else `model.helper`, else the
+        agent's own model, on the same endpoint (_side_client); a client handed
+        to the Agent is used as it is when the bundle names neither."""
         memory = self.bundle.spec.memory
         if not memory.filter or not self._records_turns():
             return None
@@ -1269,24 +1295,12 @@ class Agent:
             for name in ("unfiltered", "known_to", "keep", "filtered")
         ):
             return None
-        from daedalus.memory.filter import ANSWER_TOKENS, Lane
+        from daedalus.memory.filter import Lane
 
         llm = self.llm
-        if memory.filter_model or not given:
-            import os
-
-            from daedalus.llm import LiteLLMClient
-
-            model = self.bundle.spec.model
-            llm = LiteLLMClient(
-                memory.filter_model or model.id,
-                max_tokens=ANSWER_TOKENS,
-                api_base=model.api_base,
-                api_key=os.environ.get(model.api_key_env) if model.api_key_env else None,
-                timeout=model.request_timeout,
-                thinking=ThinkingSpec(mode="off"),
-                cache=model.cache,
-            )
+        named = memory.filter_model or self.bundle.spec.model.helper
+        if named or not given:
+            llm = self._side_client(named or self.bundle.spec.model.id)
         return Lane(
             self.memory,
             llm,
@@ -1294,6 +1308,123 @@ class Agent:
             emit=self._emit,
             limited=self._trusted is not None,
         )
+
+    def _side_client(self, model_id: str):
+        """A client for a short question asked beside a task (the memory filter,
+        the tools router): `model_id` on the agent's own endpoint and key, with
+        thinking off and a short answer. One per model id, so the filter and the
+        router share a client when they ask the same model."""
+        client = self._side_clients.get(model_id)
+        if client is None:
+            from daedalus.llm import LiteLLMClient
+            from daedalus.memory.filter import ANSWER_TOKENS
+
+            model = self.bundle.spec.model
+            client = self._side_clients[model_id] = LiteLLMClient(
+                model_id,
+                max_tokens=ANSWER_TOKENS,
+                api_base=model.api_base,
+                api_key=os.environ.get(model.api_key_env) if model.api_key_env else None,
+                timeout=model.request_timeout,
+                thinking=ThinkingSpec(mode="off"),
+                cache=model.cache,
+            )
+        return client
+
+    def _router_llm_from_spec(self):
+        """The client the tools router asks, or None for no router: it needs
+        tools opened on demand (`tools.defer_over`, the litellm engine), a line for
+        at least one service (`tools.services`), a helper model (`model.helper`)
+        and time to answer (`tools.router_timeout` above 0)."""
+        spec = self.bundle.spec
+        if (
+            self.engine_name != "litellm"
+            or spec.tools.defer_over is None
+            or not spec.tools.services
+            or not spec.model.helper
+            or spec.tools.router_timeout <= 0
+        ):
+            return None
+        return self._side_client(spec.model.helper)
+
+    def _start_router(self, task: Task):
+        """Start asking the helper model which services the newest message needs
+        (daedalus/tools/open.py), and return without waiting. None when there is no
+        router, the last listing was not split, the task is a colleague's (it is
+        offered no service), or there is no message to read."""
+        from daedalus.tools.colleagues import answering_colleague
+        from daedalus.tools.open import Routing
+
+        if self._router_llm is None or self._deferring is False or answering_colleague():
+            return None
+        if not task.user_text().strip():
+            return None
+        loop = asyncio.get_running_loop()
+        # The task copies this context: its `usage` event carries the conversation,
+        # and the run recorder, which is set after recall, never sees it.
+        return Routing(
+            task=loop.create_task(self._route(task)),
+            ends=loop.time() + self.bundle.spec.tools.router_timeout,
+        )
+
+    async def _route(self, task: Task) -> tuple[str, list[str], str]:
+        """The router's question and its answer: (outcome, services, error). The
+        outcome is `ok`, `unparsed` (no JSON list in the answer) or `error` (the
+        model call failed); only `ok` names services. Never raises, so a helper
+        model that is down costs the task nothing but the wait."""
+        from daedalus.tools.open import router_picks, router_question
+
+        lines = self.bundle.spec.tools.services
+        history = task.history
+        newest = max((i for i, m in enumerate(history) if m.role == "user"), default=0)
+        earlier = [
+            ("Assistant" if message.role == "agent" else "Person", message.text)
+            for message in history[max(newest - 2, 0) : newest]
+        ]
+        try:
+            response = await self._router_llm.complete(
+                router_question(lines, task.user_text(), earlier)
+            )
+        except Exception as exc:
+            return "error", [], str(exc)[:200]
+        # A `usage` event of its own kind: the helper model's tokens are counted
+        # apart from the engine's calls (RunRecorder leaves a kind out of the task).
+        self._emit(
+            "usage",
+            kind="router",
+            model=getattr(self._router_llm, "model", None),
+            **response.usage_fields(),
+        )
+        picks = router_picks(response.text, lines)
+        return ("unparsed", [], "") if picks is None else ("ok", picks, "")
+
+    async def _open_routed(self, routing, deferral) -> None:
+        """Wait for the router's answer for what is left of `tools.router_timeout`
+        and open the services it picked, before the first model call. An answer
+        that is late, failed or not a list opens nothing. Only names reach the
+        task: a pick is a service of this task's split or it is dropped, and
+        nothing the helper model wrote goes into the prompt."""
+        if deferral is None:
+            routing.cancel()  # every tool is sent: there is nothing to open
+            return
+        left = max(routing.ends - asyncio.get_running_loop().time(), 0)
+        done, _ = await asyncio.wait({routing.task}, timeout=left)
+        if not done:
+            routing.cancel()
+            self._emit("tools_routed", outcome="timeout", picks=[], opened=[])
+            return
+        outcome, picks, error = routing.task.result()
+        picks = [name for name in picks if name in deferral.services]
+        opened = [name for name in picks if deferral.touch(name)]
+        self._emit(
+            "tools_routed",
+            outcome=outcome,
+            picks=picks,
+            opened=opened,
+            **({"error": error} if error else {}),
+        )
+        if opened:
+            self._emit("tools_opened", services=opened, by="router")
 
     def _upkeep_from_spec(self):
         """The timer that runs memory upkeep (#315), or None: the bundle did
@@ -1681,7 +1812,7 @@ class Agent:
         await self._publish_memory()
         return result
 
-    async def _loop(self, task: Task, messages: list[dict]) -> Task:
+    async def _loop(self, task: Task, messages: list[dict], routing=None) -> Task:
         """The engine run, under the bundle's task deadline (#201).
 
         Past `task_timeout` the run is cancelled where it stands: a model call
@@ -1696,7 +1827,7 @@ class Agent:
         deadline = asyncio.timeout_at(ends)
         try:
             async with deadline:
-                return await self._run_engine(task, messages, ends)
+                return await self._run_engine(task, messages, ends, routing)
         except TimeoutError:
             if not deadline.expired():
                 raise  # some other timeout escaped the run: not ours to relabel
@@ -1715,7 +1846,9 @@ class Agent:
             reason=ReasonCode.ESCALATION,
         )
 
-    async def _run_engine(self, task: Task, messages: list[dict], ends: float) -> Task:
+    async def _run_engine(
+        self, task: Task, messages: list[dict], ends: float, routing=None
+    ) -> Task:
         # The task's workspace (#247), resolved before any tool is listed: a bundle with
         # tools.workspace fails a task that doesn't name a valid folder, rather than
         # letting its tools fall back to anywhere.
@@ -1732,12 +1865,17 @@ class Agent:
             self._emit("workspace", path=str(task_workspace))
         token = workspace.current_workspace.set(task_workspace)
         try:
-            return await self._run_engine_turn(task, messages, task_workspace, ends)
+            return await self._run_engine_turn(task, messages, task_workspace, ends, routing)
         finally:
             workspace.current_workspace.reset(token)
 
     async def _run_engine_turn(
-        self, task: Task, messages: list[dict], task_workspace: Path | None, ends: float
+        self,
+        task: Task,
+        messages: list[dict],
+        task_workspace: Path | None,
+        ends: float,
+        routing=None,
     ) -> Task:
         try:
             allowed = await self._allowed_tools()
@@ -1803,6 +1941,8 @@ class Agent:
         # of those definitions the model is sent before it asks. `allowed_names` and
         # call_tool below still cover them all.
         deferral = self._deferral(task, allowed)
+        if not answering_colleague():
+            self._deferring = deferral is not None  # read by _start_router
         index = ""
         if deferral is not None:
             index = deferral.index()
@@ -1812,6 +1952,8 @@ class Agent:
                 services={name: len(specs) for name, specs in deferral.services.items()},
                 open=list(deferral.open),
             )
+        if routing is not None:
+            await self._open_routed(routing, deferral)
 
         async def call_tool(name: str, arguments: dict) -> str:
             if name in binds and name in allowed_names:
