@@ -25,6 +25,15 @@ Issue and pull request numbers all refer to this repository, written in full.
   An operator's own `PI_CODING_AGENT_DIR` reaches pi only if listed; `engine.pi.agent_dir`
   is the usual way to set it.
 
+### Changed
+
+- **The `## Clock` instruction no longer tells the model to read every relative date
+  from the list** (issue 186). It said to read the date "from the list instead of
+  counting", but the past-week list covers seven days, so a date such as "two weeks ago"
+  left the model counting anyway. It still has the model write out today's date and
+  weekday before any relative date, and now reads the date from the list only for a day in
+  the past week. Anything that matches the `## Clock` text should expect the new wording.
+
 ## [0.16.1] — 2026-12-19
 
 The first published version that carries what is listed under 0.16.0 below: `tools.gateway` and the
@@ -64,14 +73,6 @@ system prompt that stays the same between tasks. 0.16.0 was tagged and never pub
   message. A persona that says "the clock in your system prompt" should say "the clock".
 
 ### Changed
-
-- **The `## Clock` instruction no longer tells the model to read every relative date
-  from the list** (issue 186). It said to read the date "from the list instead of
-  counting", but the past-week list covers seven days, so a date such as "two weeks ago"
-  left the model counting anyway. It still has the model write out today's date and
-  weekday before any relative date, and now reads the date from the list only for a day in
-  the past week. Anything
-  that matches the system prompt text should expect the new wording.
 
 - **The system prompt no longer holds the clock or recalled rows, so prompt caches can
   reuse it from one task to the next** (issue #297). It held a clock timed to the second
