@@ -55,6 +55,30 @@ Issue and pull request numbers all refer to this repository, written in full.
   An operator's own `PI_CODING_AGENT_DIR` reaches pi only if listed; `engine.pi.agent_dir`
   is the usual way to set it.
 
+### Fixed
+
+- **`daedalus run -v` shows the events it used to drop.** A failed wrap-up (with its error, now
+  kept to 500 characters), the context limit, a repeated-call stop, a task timeout, a refused or
+  failing tool provider, journal and learnings errors, and what teach, knowledge and tool
+  writes stored all print a line. The learnings and guardrails gate decisions print too, so
+  all five operator lanes show which `sub` reached them. An event with no line of its own
+  prints `[event] <type>` and its numbers instead of nothing. The stop message for a model
+  stuck repeating a call now ends "Try rephrasing the ask." (issues 101 and
+  284).
+- **A background revision pass no longer inherits the delegation depth of the task that started it.**
+  `asyncio.create_task` copies the caller's context, so a pass started from a teach or knowledge
+  task stamped its colleague re-ask with that task's depth plus one, and a deep parent chain could
+  get the re-ask refused. The pass now runs in an empty context: depth starts at the top, and its
+  events carry no task context id (issue 42).
+### Changed
+
+- **The `## Clock` instruction no longer tells the model to read every relative date
+  from the list** (issue 186). It said to read the date "from the list instead of
+  counting", but the past-week list covers seven days, so a date such as "two weeks ago"
+  left the model counting anyway. It still has the model write out today's date and
+  weekday before any relative date, and now reads the date from the list only for a day in
+  the past week. Anything that matches the `## Clock` text should expect the new wording.
+
 ## [0.16.1] — 2026-12-19
 
 The first published version that carries what is listed under 0.16.0 below: `tools.gateway` and the
@@ -1267,8 +1291,8 @@ Everything since v0.4.0 (2026-09-14), 57 commits.
   editable checkout (`pip install -e ".[dev]"`) anyway so pip's record carries the new name.
   `v0.5.0` is the first tag that builds `tenish-daedalus`; `v0.4.0` builds `daedalus`.
 - **techne 0.18.2, under its new distribution name `tenish-techne`**
-  (tenishai/daedalus#152). The `techne` extra needs `tenish-techne[vectors]>=0.18.2` (was
-  `techne[vectors]>=0.17.0`), and `requirements-sources.txt` pins the `v0.18.2` tag. The import package and the `techne`
+  (tenishai/daedalus#152). The `techne` extra (new in this release, under Added) needs
+  `tenish-techne[vectors]>=0.18.2`, and `requirements-sources.txt` pins the `v0.18.2` tag. The import package and the `techne`
   command are unchanged. Run `pip uninstall techne` before reinstalling: pip treats the two
   names as unrelated projects and would leave the old one installed beside the new one.
   `docker/Dockerfile` installs and asserts 0.18.2, from a sibling checkout or an index.

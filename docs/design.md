@@ -397,6 +397,15 @@ declares `knowledge_only`, and is told to name the tool it lacked and that the a
 owner can request it. The lanes that fetch a credential on demand (cloudtrail, the github
 broker, a liminal gateway call) refuse such a task as a second wall.
 
+**The learnings lane** is a system task (`metadata.system_task: learnings`), sent by the
+room, not a chat turn. It reads the last 24 hours of the conversation journal (kept 7
+days) and replies with JSON candidate statements for the room's owner to approve.
+Nothing is stored by daedalus. Each candidate's `said_by` must name the speaker whose own
+turn holds its quote: a Slack sender as `<@U...>`, or `user` for a plain user turn such as
+the room's own chat. A candidate that fails that check is dropped (#165). The lane runs
+under the law layer: locked enforcement refuses it, and its reply goes through
+`post_draft` (#142).
+
 ### 2.3b Engines
 
 A task's turn runs behind an `Engine` seam (#104). The engine is chosen by
@@ -438,15 +447,6 @@ What a bundle author needs to know about `claude-code`:
 
 Engines hold no policy: the allowlist, gates and approver live in `Agent`, so every engine
 gets the same enforcement. `docs/arch/engines.md` has the details.
-
-**The learnings lane** is a system task (`metadata.system_task: learnings`), sent by the
-room, not a chat turn. It reads the last 24 hours of the conversation journal (kept 7
-days) and replies with JSON candidate statements for the room's owner to approve.
-Nothing is stored by daedalus. Each candidate's `said_by` must name the speaker whose own
-turn holds its quote: a Slack sender as `<@U...>`, or `user` for a plain user turn such as
-the room's own chat. A candidate that fails that check is dropped (#165). The lane runs
-under the law layer: locked enforcement refuses it, and its reply goes through
-`post_draft` (#142).
 
 ### 2.4 Transports
 

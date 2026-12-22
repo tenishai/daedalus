@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
@@ -96,6 +97,12 @@ from daedalus.tiers import (
 from daedalus.tools import workspace
 
 log = logging.getLogger(__name__)
+
+
+#: The operator-only lanes, the `lane` argument of Agent._operator_gate. `run -v` builds
+#: its gate-event names from this, so a new lane renders by being added here
+#: (tests/test_cli.py checks the list against the calls).
+OPERATOR_LANES = ("teach", "learnings", "knowledge", "tool", "guardrails")
 
 
 def usage_text(summary: dict) -> str:
@@ -194,9 +201,9 @@ def _provenance(hit: dict) -> str:
 # the wrong day when a relative date sat inside a task, unless it wrote today's date first.
 _CLOCK_INSTRUCTIONS = (
     "Before you reason about any relative date (yesterday, last Tuesday, two weeks ago), "
-    "write out today's date and weekday from the lines above, and read the date from the "
-    "list instead of counting. When you build a search window or filter from a relative "
-    "date, say the dates you are using."
+    "write out today's date and weekday from the lines above. For a day in the past week, "
+    "read the date from the list instead of counting. When you build a search window or "
+    "filter from a relative date, say the dates you are using."
 )
 
 
@@ -1079,20 +1086,14 @@ class Agent:
                 and on_list(self._trusted, speaker, _newest_email(task)),
             )
         )
-        # A BACKGROUND TASK SPAWNED BELOW THIS LINE INHERITS THE DEPTH, because
-        # asyncio.create_task copies the current context (#40 r1 Nit, filed as
-        # daedalus#42). _start_revision_pass does exactly that, and its own ask
-        # is a FRESH chain that would be stamped parent+1 and can be refused for
-        # the parent's depth. Left as-is: current_context_id inherits the same
-        # way, and the two call sites reachable from HERE -- _handle_teach and
-        # _handle_knowledge -- both sit behind teach_authorized, which requires
-        # a verified sub on the operator allowlist. (There is a third, in serve(), and it is the
-        # safe one: it runs at startup outside any handle_task, so it inherits
-        # the contextvar's default rather than a chain's depth. Naming two of
-        # three was an incomplete enumeration in a comment about which sites are
-        # gated -- #40 r2 Nit.) No legitimate producer sends a depth key on such
-        # a task today; revisit if teach becomes reachable from an agent
-        # subject.
+        # A BACKGROUND TASK SPAWNED BELOW THIS LINE INHERITS THE CONTEXT,
+        # because asyncio.create_task copies it (#40 r1 Nit, daedalus#42): the
+        # delegation depth, current_context_id and the event context (the run
+        # recorder is set only further down). _start_revision_pass, the one
+        # spawner reachable from here (_handle_teach and _handle_knowledge),
+        # therefore starts its pass in an empty contextvars.Context(), so the
+        # pass is a fresh chain at depth 1 whose events carry no task context.
+        # Any new spawn from this path must do the same.
         marker = task.metadata.get(SYSTEM_TASK_KEY)
         if marker is not None:
             return await self._dispatch_system_task(marker, task)
@@ -2328,7 +2329,11 @@ class Agent:
                     reask_cooldowns=self._reask_cooldowns,
                 )
 
-        return asyncio.create_task(_pass())
+        # A fresh, empty context: create_task would copy the caller's, and a pass
+        # started inside handle_task would inherit that task's delegation depth,
+        # context id and event context (issue 42). The pass is its own
+        # chain: its ask starts at depth 1 and its events carry no task context.
+        return asyncio.create_task(_pass(), context=contextvars.Context())
 
     async def serve(self) -> None:
         transports = self.transports()
