@@ -6,6 +6,11 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-12-22
+
+Adds tools opened on demand and a helper model. Both are off unless a bundle sets them, and
+with them off a request is what 0.18.0 sent. No bundle or config change is needed.
+
 ### Added
 
 - **Tools opened on demand: `tools.defer_over` and `tools.services`** (litellm engine
