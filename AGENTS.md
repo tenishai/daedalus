@@ -45,7 +45,9 @@ right.
   which is not the same as counting `def test_` (#48). A memory-path change can look
   tested when nothing ran it. Install a sibling checkout (`pip install -e ../techne`)
   before trusting a green run on that path, and run `pytest -rs` to see what the summary
-  line hides. `tests/test_skip_counts_are_honest.py` keeps those numbers true; it does
+  line hides. techne has a flat layout, so a source checkout loads from
+  `PYTHONPATH=src:../techne`; `../techne/src` loads nothing and the techne tests skip.
+  `tests/test_skip_counts_are_honest.py` keeps those numbers true; it does
   not make the tests run.
 
   A separate `techne` CI job installs tenish-techne from the tenish index (the
@@ -64,10 +66,12 @@ right.
   the same commit or CI fails.
 - **Operator-gate events are matched by exact name**, in the `_OPERATOR_GATE_EVENTS`
   frozenset in `src/daedalus/cli.py` — deliberately not by suffix. The comment there
-  records the incident (#49) where a suffix match swallowed two unrelated events. Adding a
-  gate event means adding it to that set explicitly. Today the set holds teach, knowledge
-  and tool, so `run -v` renders those three; the learnings and guardrails lanes emit gate
-  events that `-v` does not render yet.
+  records the incident (#49) where a suffix match swallowed two unrelated events. The set
+  is built from `OPERATOR_LANES` in `agent.py`, so a new lane renders under `run -v` once
+  it is added there; a test fails if `_operator_gate` is called with a lane that is not.
+  Any other event type still prints something under `-v`: the fallback names it
+  (`[event] <type>` with its numbers and flags), and an event that should stay quiet goes
+  in `_QUIET_EVENTS`.
 - **Golden bundles are documentation.** `tests/golden/<name>/` bundles are loaded and
   round-tripped as tests. A new bundle-format feature wants a golden fixture, not only a
   unit test.

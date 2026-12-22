@@ -721,8 +721,8 @@ class LiteLLMEngine:
             reason = ReasonCode.POLICY_VIOLATION
             stopped = (
                 "I had to stop before finishing -- I kept making the same "
-                f"{repeated} call and it was not getting me anywhere.{detail} A "
-                "narrower ask may fit."
+                f"{repeated} call and it was not getting me anywhere.{detail} "
+                "Try rephrasing the ask."
             )
         elif exhausted == "context":
             why = f"room in my context ({context_limit} tokens)"
@@ -796,7 +796,7 @@ class LiteLLMEngine:
         try:
             response = await self.llm.complete(request, tools=None)
         except LLMError as exc:
-            turn.emit("wrap_up", ok=False, error=str(exc)[:200])
+            turn.emit("wrap_up", ok=False, error=str(exc)[:500])
             return None
         turn.emit(
             "usage",

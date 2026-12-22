@@ -8,22 +8,6 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ### Added
 
-- **A pi engine: `--engine pi`.** pi (the `pi` coding agent, `@earendil-works/pi-coding-agent`)
-  runs as the agent in RPC mode, as Claude Code does under `--engine claude-code`. A gate
-  extension shipped with daedalus (`engines/pi_gate.ts`) holds every tool call until daedalus
-  answers, so the built-ins a bundle lists go through its gates as `pi.<tool>`, any tool the
-  engine didn't offer is refused without asking a gate, and the bundle's own tools reach pi
-  over the loopback MCP bridge and go through the allowlist and gates as usual.
-  Only the exact answer "allow" lets a call run. Nothing from the working folder loads (no
-  AGENTS.md, CLAUDE.md or `.pi/`). Settings live under `engine.pi` (`binary`, `provider`,
-  `model`, `builtin_tools`, `on_denied`, `agent_dir`, `env`, `cwd`); a bundle with tools needs
-  the new `pi` extra. The bundle schema gains `engine.pi`. Built for the wrights (the coding
-  agents); the bridge, unused since it landed, now has its first caller. pi doesn't inherit
-  daedalus's environment: it gets PATH, HOME, user and shell, locale, TZ, temp dir, terminal,
-  proxies and CA bundles, plus the variables `engine.pi.env` names (issue 350). List the key
-  pi's `models.json` reads there, and whatever the agent's commands need, such as `GH_TOKEN`.
-  An operator's own `PI_CODING_AGENT_DIR` reaches pi only if listed; `engine.pi.agent_dir`
-  is the usual way to set it.
 - **`model.cache`: whether a request carries prompt-cache markers** (`auto`, `on` or `off`;
   litellm engine only). `auto` is the default and what a bundle with no key gets: markers
   when the model id has `claude` in it, as before. `on` sends them whatever the id says,
@@ -71,6 +55,94 @@ Issue and pull request numbers all refer to this repository, written in full.
 - **The last call of a task that ran out of steps, time or context** (the tool-free
   wrap-up) marks the stable block only. It offers no tools, so its opening is not the
   one the task's other calls sent.
+
+## [0.17.0] — 2026-12-21
+
+Adds the pi engine, and gives the pi and claude-code engines an allowlisted environment
+instead of daedalus's whole one. A bundle whose agent's commands need a variable outside the
+allowlist must now list it in `engine.pi.env` or `engine.claude_code.env`.
+
+### Security
+
+- **Claude Code no longer inherits daedalus's whole environment.** Under `--engine claude-code`,
+  Claude Code and every command it ran could read daedalus's own secrets (a Slack token, a
+  provider key, an A2A secret) with a command as plain as `env` (issue 353). The Agent SDK
+  merges `os.environ` into the child's and can't remove a variable, so the engine now starts
+  Claude Code through a small launcher that passes on only an allowlist: PATH, HOME, user and
+  shell, locale, TZ, temp dir, terminal, proxies and CA bundles, Claude Code's own login
+  variables (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+  `ANTHROPIC_BASE_URL`, `CLAUDE_CONFIG_DIR`), the names in the new `engine.claude_code.env`,
+  `DAEDALUS_ENGINE_CHILD`, and the SDK's own variables (`CLAUDE_AGENT_SDK_*` and the few it
+  sets itself). If no Claude Code CLI is found and `engine.claude_code.binary` is unset, the
+  turn fails instead of letting the SDK run one unwrapped.
+  A bundle whose agent or commands need another variable must list it there (exact names,
+  no globs): `GH_TOKEN`; for Bedrock or Vertex, `CLAUDE_CODE_USE_BEDROCK` and the AWS_
+  variables it uses, or `CLAUDE_CODE_USE_VERTEX`, `ANTHROPIC_VERTEX_PROJECT_ID`,
+  `CLOUD_ML_REGION`, `GOOGLE_APPLICATION_CREDENTIALS`; and any model setting
+  (`ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_*_MODEL`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS`). Lose a
+  routing variable and you get an auth error; lose a model override and Claude Code quietly
+  uses a different model. It is not a boundary: Claude Code runs as daedalus's user and can still read
+  `/proc/<daedalus pid>/environ`. The bundle schema gains `engine.claude_code.env`.
+
+### Added
+
+- **A pi engine: `--engine pi`.** pi (the `pi` coding agent, `@earendil-works/pi-coding-agent`)
+  runs as the agent in RPC mode, as Claude Code does under `--engine claude-code`. A gate
+  extension shipped with daedalus (`engines/pi_gate.ts`) holds every tool call until daedalus
+  answers, so the built-ins a bundle lists go through its gates as `pi.<tool>`, any tool the
+  engine didn't offer is refused without asking a gate, and the bundle's own tools reach pi
+  over the loopback MCP bridge and go through the allowlist and gates as usual.
+  Only the exact answer "allow" lets a call run. Nothing from the working folder loads (no
+  AGENTS.md, CLAUDE.md or `.pi/`). Settings live under `engine.pi` (`binary`, `provider`,
+  `model`, `builtin_tools`, `on_denied`, `agent_dir`, `env`, `cwd`); a bundle with tools needs
+  the new `pi` extra. The bundle schema gains `engine.pi`. Built for the wrights (the coding
+  agents); the bridge, unused since it landed, now has its first caller. pi doesn't inherit
+  daedalus's environment: it gets PATH, HOME, user and shell, locale, TZ, temp dir, terminal,
+  proxies and CA bundles, plus the variables `engine.pi.env` names (issue 350). List the key
+  pi's `models.json` reads there, and whatever the agent's commands need, such as `GH_TOKEN`.
+  An operator's own `PI_CODING_AGENT_DIR` reaches pi only if listed; `engine.pi.agent_dir`
+  is the usual way to set it.
+
+### Fixed
+
+- **The claude-code engine's docs and image build match the bundled CLI.** The engine
+  docstring said it runs the operator's own `claude`; since the bundled CLI became the default
+  it is the fallback, or used when a bundle sets `binary` (issue 115). The image build now
+  runs the bundled CLI with `--version` instead of only importing `claude_agent_sdk`, so a
+  wheel without a CLI fails the build, not the first task.
+
+- **A tool the MCP bridge refuses now shows as blocked in the run record.** The bridge's
+  `approve` tool denied a call without tracing it, unlike the Claude Code engine, so the
+  post_draft run record read the call as error or unknown (issue 274). It now emits
+  `permission_denied` on every denial.
+
+- **`daedalus run -v` shows the events it used to drop.** A failed wrap-up (with its error, now
+  kept to 500 characters), the context limit, a repeated-call stop, a task timeout, a refused or
+  failing tool provider, journal and learnings errors, and what teach, knowledge and tool
+  writes stored all print a line. The learnings and guardrails gate decisions print too, so
+  all five operator lanes show which `sub` reached them. An event with no line of its own
+  prints `[event] <type>` and its numbers instead of nothing. The stop message for a model
+  stuck repeating a call now ends "Try rephrasing the ask." (issues 101 and
+  284).
+- **A background revision pass no longer inherits the delegation depth of the task that started it.**
+  `asyncio.create_task` copies the caller's context, so a pass started from a teach or knowledge
+  task stamped its colleague re-ask with that task's depth plus one, and a deep parent chain could
+  get the re-ask refused. The pass now runs in an empty context: depth starts at the top, and its
+  events carry no task context id (issue 42).
+### Changed
+
+- **`exec.run` tells a model what to send when it passes a string.** The error for a `command`
+  that is a string still refuses it (no pipes, redirects or globs), but now shows the argv list
+  it would have meant, `["python", "-m", "pytest", "-q"]`, or the list itself when the string
+  was a JSON-encoded list. A string that uses shell syntax, or cannot be split, says so instead
+  of offering an argv. Strings are not accepted, JSON-encoded or not (issue 122).
+
+- **The `## Clock` instruction no longer tells the model to read every relative date
+  from the list** (issue 186). It said to read the date "from the list instead of
+  counting", but the past-week list covers seven days, so a date such as "two weeks ago"
+  left the model counting anyway. It still has the model write out today's date and
+  weekday before any relative date, and now reads the date from the list only for a day in
+  the past week. Anything that matches the `## Clock` text should expect the new wording.
 
 ## [0.16.1] — 2026-12-19
 
@@ -1284,8 +1356,8 @@ Everything since v0.4.0 (2026-09-14), 57 commits.
   editable checkout (`pip install -e ".[dev]"`) anyway so pip's record carries the new name.
   `v0.5.0` is the first tag that builds `tenish-daedalus`; `v0.4.0` builds `daedalus`.
 - **techne 0.18.2, under its new distribution name `tenish-techne`**
-  (tenishai/daedalus#152). The `techne` extra needs `tenish-techne[vectors]>=0.18.2` (was
-  `techne[vectors]>=0.17.0`), and `requirements-sources.txt` pins the `v0.18.2` tag. The import package and the `techne`
+  (tenishai/daedalus#152). The `techne` extra (new in this release, under Added) needs
+  `tenish-techne[vectors]>=0.18.2`, and `requirements-sources.txt` pins the `v0.18.2` tag. The import package and the `techne`
   command are unchanged. Run `pip uninstall techne` before reinstalling: pip treats the two
   names as unrelated projects and would leave the old one installed beside the new one.
   `docker/Dockerfile` installs and asserts 0.18.2, from a sibling checkout or an index.

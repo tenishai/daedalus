@@ -135,8 +135,11 @@ def test_the_gate_renderer_ignores_events_that_merely_LOOK_like_it():
     bare = {"type": "bare_tool_name", "given": "remember", "resolved": "colleagues.remember"}
     assert "matched to colleagues.remember" in rendered(bare)  # #167
 
-    assert rendered({"type": "system_task_refused", "marker": "bogus"}) == ""
-    assert rendered({"type": "tool_refused", "error": "boom"}) == ""
+    # They do print (#101), but as what they are, never as a gate decision.
+    system = rendered({"type": "system_task_refused", "marker": "bogus"})
+    assert "bogus" in system and "sub=" not in system
+    failed = rendered({"type": "tool_refused", "error": "boom"})
+    assert "boom" in failed and "sub=" not in failed
 
 
 # Lives here, NOT in test_agent_teach.py where it was first written: that
@@ -295,3 +298,81 @@ def test_run_prints_the_usage_line_without_dash_v(tmp_path, monkeypatch):
     expected = "105 tokens in (5 cache read, 0 cache write, 100 uncached), 20 out, 3 turns"
     assert expected in result.stderr
     assert "~$0.01 at list price" in result.stderr
+
+
+def _rendered(event: dict) -> str:
+    from daedalus.cli import _print_event
+
+    runner = CliRunner()
+    with runner.isolation() as (out, _err, _):
+        _print_event(event)
+        return out.getvalue().decode()
+
+
+def test_every_operator_lane_renders_both_gate_decisions_under_dash_v():
+    """#284: learnings and guardrails emitted gate events -v never showed."""
+    for lane in ("teach", "learnings", "knowledge", "tool", "guardrails"):
+        for decision in ("allowed", "refused"):
+            line = _rendered({"type": f"{lane}_{decision}", "sub": "service:room"})
+            assert f"[{lane}] {decision} for sub=service:room" in line
+
+
+def test_the_lane_list_is_the_lanes_agent_actually_gates():
+    """A lane added to agent.py without joining OPERATOR_LANES would go dark again."""
+    import re
+    from pathlib import Path
+
+    import daedalus.agent as agent_module
+
+    source = Path(agent_module.__file__).read_text()
+    gated = set(re.findall(r'_operator_gate\(task, "(\w+)"\)', source))
+    assert gated == set(agent_module.OPERATOR_LANES)
+
+
+EVENTS_WITH_LINES = [
+    ({"type": "wrap_up", "ok": True}, "[wrap-up] wrote a partial answer"),
+    ({"type": "wrap_up", "ok": False, "error": "Reduce --context-window"}, "failed: Reduce"),
+    ({"type": "wrap_up", "ok": False}, "returned no text"),
+    ({"type": "context_limit", "input_tokens": 9123}, "9123 input tokens"),
+    ({"type": "repeat_limit", "name": "files.read", "count": 5}, "files.read called 5 times"),
+    ({"type": "repeat_refused", "name": "files.read", "count": 3}, "repeat call 3 of files.read"),
+    ({"type": "loop_limit", "reason": "steps"}, "loop stopped: steps"),
+    ({"type": "task_timeout", "seconds": 900}, "timed out after 900s"),
+    ({"type": "spend_limit_reached", "error": "cap"}, "spend limit reached: cap"),
+    ({"type": "tool_refused", "error": "no such tool"}, "[tool] refused: no such tool"),
+    ({"type": "tool_provider_error", "error": "gateway down"}, "provider unavailable: gateway"),
+    ({"type": "tool_provider_refused", "errors": ["a", "b"]}, "refused: a, b"),
+    ({"type": "system_task_refused", "marker": "bogus"}, "'bogus'"),
+    ({"type": "journal_error", "error": "disk"}, "[journal] write failed: disk"),
+    ({"type": "turn_record_error", "error": "locked"}, "not recorded: locked"),
+    ({"type": "learnings_error", "error": "boom"}, "[learnings] failed: boom"),
+    ({"type": "learnings_blocked", "detail": "rule x"}, "blocked by a rule: rule x"),
+    ({"type": "learnings_proposed", "count": 3}, "proposed 3 candidate"),
+    ({"type": "teach_stored", "source": "a.md", "entries": 2}, "[teach] stored 2 entr(ies)"),
+    ({"type": "knowledge_stored", "source": "b.md", "entries": 1}, "[knowledge] stored 1"),
+    ({"type": "knowledge_deleted", "source": "b.md", "entries": 1}, "[knowledge] deleted 1"),
+    ({"type": "tool_stored", "filename": "t.py"}, "[tool] stored t.py"),
+]
+
+
+@pytest.mark.parametrize(("event", "expected"), EVENTS_WITH_LINES)
+def test_dash_v_renders_the_events_it_used_to_drop(event, expected):
+    assert expected in _rendered(event)
+
+
+def test_a_failed_wrap_up_error_keeps_its_useful_tail():
+    # mtplx's out-of-memory message is ~330 characters and the advice is last (#101).
+    error = "x" * 300 + " Reduce --context-window"
+    assert "Reduce --context-window" in _rendered({"type": "wrap_up", "ok": False, "error": error})
+
+
+def test_an_unknown_event_is_named_with_its_numbers_but_never_its_text():
+    line = _rendered({"type": "brand_new", "count": 4, "ok": True, "text": "a person's words"})
+    assert "[event] brand_new" in line and "count=4" in line and "ok=True" in line
+    assert "person" not in line
+
+
+def test_the_per_call_usage_event_stays_quiet():
+    assert _rendered({"type": "usage", "model": "m", "input_tokens": 1}) == ""
+    assert _rendered({"type": "engine_finished", "engine": "pi"}) == ""
+

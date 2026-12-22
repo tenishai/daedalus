@@ -7,6 +7,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
+# Always passed to an engine's child process (pi, Claude Code) when set: what a program
+# and the shell commands it runs need to work, and no variable whose job is to hold a
+# credential. Proxies and CA bundles are here because a deny-by-default egress proxy
+# (ergon's render) is how the child reaches its model at all. A proxy URL can carry
+# user:password, and then the child's commands can read it, as they can read a key listed
+# in the bundle's engine.<name>.env.
+BASE_ENV = (
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
+    "TMPDIR", "TERM",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+    "http_proxy", "https_proxy", "no_proxy", "all_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+)
+
 if TYPE_CHECKING:
     from daedalus.bundle import AgentSpec
     from daedalus.protocols import Budget, CheckpointStore, MemoryStore

@@ -152,6 +152,11 @@ RUN python -c "from techne.core.embeddings import _get_embedding_model; list(_ge
 # serving FTS-only. A fresh interpreter, because the loader is a
 # process-singleton and the warm-up's instance would mask a cold cache.
 RUN python -c "from techne.core.embeddings import _get_embedding_model; list(_get_embedding_model(allow_download=False).embed(['build proof']))"
+# Build proof for the Claude Code engine (issue 115): `import claude_agent_sdk` passes on a wheel
+# with no bundled CLI (a platform with no matching wheel), which then fails at the first task.
+# Run the CLI the SDK would use, as the user the pod runs as, so a missing or non-executable
+# binary fails the BUILD. Only when the claude-code extra is in.
+RUN case ",$DAEDALUS_EXTRAS," in *,claude-code,*) "$(python -c "import pathlib, claude_agent_sdk; print(pathlib.Path(claude_agent_sdk.__file__).parent / '_bundled' / 'claude')")" --version;; esac
 EXPOSE 8080
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]
 CMD ["/bundle"]

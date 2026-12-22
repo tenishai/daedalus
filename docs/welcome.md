@@ -73,8 +73,14 @@ same bundle must run either way. A model tier can also name the engine (below).
   `model.budget.per_task_tokens` is refused at load. Claude Code approves some built-in
   calls itself (read-only ones, its permission mode, the agent's own allow rules)
   without reaching daedalus's gates.
-  Leaving a built-in out of `builtin_tools` is the only way to be sure it can't run. Needs
-  the `claude-code` extra.
+  Leaving a built-in out of `builtin_tools` is the only way to be sure it can't run.
+  Claude Code gets only the basics (PATH, HOME, user and shell, locale, TZ, temp dir,
+  terminal, proxies, CA bundles), its login variables (`CLAUDE_CODE_OAUTH_TOKEN`,
+  `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CONFIG_DIR`) and
+  the variables `engine.claude_code.env` names, such as `GH_TOKEN`, plus
+  `DAEDALUS_ENGINE_CHILD` and the SDK's own variables (`CLAUDE_AGENT_SDK_*` and the few it
+  sets itself), so daedalus's own secrets stay out of its commands. With no Claude Code CLI to
+  run and no `engine.claude_code.binary`, the turn fails rather than start one unwrapped. Needs the `claude-code` extra.
 - **`pi`**: pi (the `pi` coding agent, a Node CLI: `npm install -g
   @earendil-works/pi-coding-agent`, Node 22.19 or later) is the agent, in RPC mode. A gate
   extension daedalus ships holds every tool call until daedalus answers, so nothing pi
@@ -414,7 +420,7 @@ The distribution is `tenish-daedalus`; the import package and the CLI are `daeda
 From a pinned git tag:
 
 ```bash
-pip install "tenish-daedalus[a2a,slack] @ git+https://github.com/tenishai/daedalus.git@v0.16.1"
+pip install "tenish-daedalus[a2a,slack] @ git+https://github.com/tenishai/daedalus.git@v0.17.0"
 ```
 
 or, optionally, from a package index your team runs, as `tenish-daedalus`. The `techne` extra needs a
