@@ -409,6 +409,9 @@ Then, at the top of the newest user message:
    recalled rows and earlier turns a line reading as any of these headings gets a
    backslash (the claude-code engine writes earlier turns into the same prompt).
 
+A task whose tools are opened on demand and that starts with services open ends its
+system prompt with `## Services open now` (§2.3d).
+
 The loop may add one note each when it withholds or drops tools: gated tools nobody can
 approve (#105), a tool provider that refused by policy (#156), and every credentialed tool
 when this task is itself an answer to a colleague (#149, tenishai/kobo#310): a consulted
@@ -537,6 +540,15 @@ they run every tool, as before.
   next message of the same conversation starts with it open. A turn may open as many
   as it needs; when the next turn starts, the four used most recently stay open. A
   restart closes them all, and the model opens what it needs again.
+- **A task that starts with services open.** `## Services` says a service's tools wait
+  until it is opened, and it cannot say which are open: it is in the stable block. So
+  a task that starts with services open, from an earlier turn or from the router
+  below, gets a note at the end of its system prompt, `## Services open now`: their
+  names, that their tools are in the tool list already, and not to open them again.
+  Without it a model spends its first step opening a service that is open. The note
+  is written once, before the first model call, and is not changed during the task: a
+  service the model opens later is in its own `tools.open` result, and a change to
+  the system prompt between two steps would cost the cache every message of the task.
 - **A call to a tool that is not open.** A model can know a tool's name from earlier
   in the conversation or from a skill. The call opens the service and runs; the model
   gets the tool's result.
@@ -562,7 +574,8 @@ The task waits for the answer for `tools.router_timeout` seconds from when it as
 (default 3; 0 turns the router off). An answer that is late, fails or holds no list
 opens nothing, and the task goes on as it would with no router. Only service names
 are taken from the answer, and only names of services the task could open itself;
-none of its text goes into the prompt. The router needs `tools.defer_over`,
+none of its text goes into the prompt; the note on what is open names the services
+it opened. The router needs `tools.defer_over`,
 `model.helper` and at least one line in `tools.services`. Its call is a `usage` event
 with `kind: router` and the helper's model id, apart from the task's own totals.
 

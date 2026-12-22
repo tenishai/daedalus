@@ -5,7 +5,8 @@ sent on every model call whether the task needs it or not. With `tools.defer_ove
 and more deferrable tools listed than that, the model is sent the agent's own tools and
 one built-in, `tools.open`, and the services' definitions wait. The model opens a
 service by name; its definitions are in the tool list from the next model call, after
-the ones that are always sent, and stay there for the conversation.
+the ones that are always sent, and stay there for the conversation. A task that starts
+with services open is told which, once, after the system prompt's stable block.
 
 A service is the server prefix a tool's name carries (`metrics` for `metrics.query`).
 Only tools from a provider that says `deferrable = True` wait (a tool gateway, stdio
@@ -40,6 +41,7 @@ from daedalus.protocols import ToolResult
 
 OPEN_TOOL = "tools.open"
 INDEX_HEADING = "## Services"
+OPEN_NOW_HEADING = "## Services open now"
 
 #: Services a conversation keeps open from one turn to the next. A turn may open more;
 #: when the next one starts, the ones used longest ago are closed down to this many.
@@ -153,6 +155,25 @@ class Deferral:
             f"you open them: call `{OPEN_TOOL}` with the services you need, and their "
             "tools are yours from your next step. A service stays open for this "
             "conversation.\n" + "\n".join(rows)
+        )
+
+    def open_note(self) -> str:
+        """What a task that starts with services open is told, or "" when none is:
+        the router opened them, or an earlier turn of the conversation did. The
+        list above says a service's tools wait until it is opened, and a model told
+        nothing more spends its first step opening one that is open. The services
+        are named in the fixed order (`split`). This goes after the stable block
+        (agent.py _with_open_note), never in it."""
+        names = [f"`{name}`" for name in self.services if name in self.open]
+        if not names:
+            return ""
+        if len(names) == 1:
+            said = f"{names[0]} is open. Its tools are in your tool list already. "
+            return f"\n\n{OPEN_NOW_HEADING}\n{said}Do not open it again."
+        said = f"{', '.join(names[:-1])} and {names[-1]} are open. "
+        return (
+            f"\n\n{OPEN_NOW_HEADING}\n{said}"
+            "Their tools are in your tool list already. Do not open them again."
         )
 
     def opened(self) -> list[dict]:

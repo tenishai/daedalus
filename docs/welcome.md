@@ -369,7 +369,9 @@ be started with its tool-call parser enabled; see vLLM's tool-calling docs for t
   list more tools than this between them, the model gets the agent's own tools, one
   built-in `tools.open`, and a `## Services` list in its instructions; a service's
   definitions arrive on the step after it is opened and stay for the conversation
-  (four services at most from one turn to the next). **`tools.services`** gives each
+  (four services at most from one turn to the next). A task that starts with a service
+  open, from an earlier message or from the helper model below, is told so in its
+  instructions and does not open it again. **`tools.services`** gives each
   service one line saying what it is for, keyed by the prefix of its tools' names
   (`github: Pull requests and issues.`). What the agent may call is the same either
   way: `tools.allow`, the gates and `tools.bind` apply first. Reach for it when: the

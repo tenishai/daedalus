@@ -258,6 +258,22 @@ def _with_services_index(messages: list[dict], stable: str, index: str) -> list[
     return [{**system, "content": stable + index + rest}, *messages[1:]]
 
 
+def _with_open_note(messages: list[dict], note: str) -> list[dict]:
+    """`messages` with the note on the services a task starts with open
+    (Deferral.open_note) at the end of the system prompt, after the stable block.
+    Once: a resumed task's checkpointed prompt already carries the one it started
+    with. "" (nothing is open) adds nothing."""
+    from daedalus.tools.open import OPEN_NOW_HEADING
+
+    system = messages[0] if messages else {}
+    content = system.get("content")
+    if not note or system.get("role") != "system" or not isinstance(content, str):
+        return messages
+    if f"\n\n{OPEN_NOW_HEADING}\n" in content:
+        return messages
+    return [{**system, "content": content + note}, *messages[1:]]
+
+
 _REFUSED_HEADING = "## Tools refused to you in this run"
 
 
@@ -1954,6 +1970,12 @@ class Agent:
             )
         if routing is not None:
             await self._open_routed(routing, deferral)
+        if deferral is not None:
+            # After the router, before the first model call, and not again in this
+            # task: the note is in the part of the system prompt that differs from
+            # task to task, and a change to it between two steps would cost the
+            # prompt cache every message of the task.
+            messages = _with_open_note(messages, deferral.open_note())
 
         async def call_tool(name: str, arguments: dict) -> str:
             if name in binds and name in allowed_names:
