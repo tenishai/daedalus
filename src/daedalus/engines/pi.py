@@ -45,6 +45,12 @@ Not honoured (pi runs the whole loop): checkpoints, a token budget (refused at l
 for claude-code), on_exhausted, on_truncated, context_tokens, max_repeats,
 retry_malformed and compact (pi compacts on its own). tools.max_steps is counted here
 from pi's turn_start events, and the run is aborted past it.
+
+The prompt cache is pi's too. pi builds every request it sends, so this engine places no
+cache marker and reads neither model.cache nor EngineTurn.stable_chars: pi gets the
+system prompt whole, as one text with the stable block first, and decides what to cache.
+daedalus never sees those requests, so there is no per-call `usage` event and
+engine_finished carries no prefix hash or sizes; it carries pi's own token counts.
 """
 
 from __future__ import annotations

@@ -66,8 +66,8 @@ same bundle must run either way. A model tier can also name the engine (below).
   allowlist and gates still apply. Reach for it when: you want Claude Code's own loop and,
   if you list them in `engine.claude_code.builtin_tools`, its built-ins (Read, Grep,
   Bash). Cost: checkpoints, `on_exhausted`, `on_truncated`, `context_tokens`,
-  `max_repeats`, `retry_malformed`, `compact` (Claude Code compacts on its own) and
-  `model.thinking` are not honoured. `model.sampling` and `model.sampling_by_thinking`
+  `max_repeats`, `retry_malformed`, `compact` (Claude Code compacts on its own),
+  `model.thinking` and `model.cache` are not honoured. `model.sampling` and `model.sampling_by_thinking`
   are refused at load on a Claude `model.id` and ignored on any other; a claude-code
   tier in `tiers.yaml` may not set sampling at all.
   `model.budget.per_task_tokens` is refused at load. Claude Code approves some built-in
@@ -97,7 +97,8 @@ same bundle must run either way. A model tier can also name the engine (below).
   need their own variable listed there: `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`,
   `GIT_SSL_CAINFO`.
   Not honoured, as for claude-code: checkpoints, `on_exhausted`, `on_truncated`,
-  `context_tokens`, `max_repeats`, `retry_malformed`, `compact` and `model.thinking`;
+  `context_tokens`, `max_repeats`, `retry_malformed`, `compact`, `model.thinking` and
+  `model.cache` (pi places its own cache markers);
   `model.budget.per_task_tokens` is refused at load. `tools.max_steps` counts pi's turns.
   Needs the `pi` extra when the bundle has tools.
 
@@ -353,6 +354,15 @@ be started with its tool-call parser enabled; see vLLM's tool-calling docs for t
   any sampling at load, because recent Claude models reject these parameters; daedalus
   does not try to tell model generations apart. A tiers entry may carry both blocks; the
   bundle's own block wins. A `claude-code` tier entry may not carry them.
+- **`model.cache`** (`auto`, `on` or `off`; default `auto`; litellm engine only): whether
+  a request carries prompt-cache markers, so the provider can reuse the part that does
+  not change (the tool definitions, then the persona, the owners' rules and the skills
+  index) instead of reading it at full price on every model call. `auto` sends them when
+  the model id has `claude` in it. Set `on` when the model is reached through a gateway
+  whose label does not name it; set `off` to send none. Each `usage` trace event carries
+  `prefix_hash` and the sizes `tools_chars`, `stable_chars` and `volatile_chars`: the
+  same hash on two calls means the same opening was sent, so a call that read nothing
+  from the cache was not caused by the prompt changing.
 - **`tools.max_steps`** (unset: no count of steps), **`tools.context_tokens`**,
   **`tools.max_repeats`** (default 5): when the loop counts as exhausted before its time
   is up. A model that makes the same call with the same arguments `max_repeats` times in

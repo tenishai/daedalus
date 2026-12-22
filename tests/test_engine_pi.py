@@ -268,6 +268,36 @@ def test_engine_pi_env_takes_only_variable_names(bad):
         PiSpec(env=[bad])
 
 
+async def test_pi_gets_the_system_prompt_whole_and_no_prefix_hash_is_reported(
+    tmp_path, monkeypatch
+):
+    """The prompt cache is pi's: it builds its own requests. So this engine cuts
+    nothing at EngineTurn.stable_chars and places no marker, and since daedalus never
+    sees what pi sends, it reports no opening for it."""
+    binary = _fake_pi(tmp_path, [{"say": "ok"}], monkeypatch)
+    engine = _engine(binary)
+    handed, events = [], []
+    command = engine.command
+
+    def reading(turn, *, prompt_file, **kwargs):
+        handed.append(Path(prompt_file).read_text())
+        return command(turn, prompt_file=prompt_file, **kwargs)
+
+    monkeypatch.setattr(engine, "command", reading)
+    turn = _turn(tmp_path, events=events)
+    turn.messages[0]["content"] = "the stable block. what changes."
+    turn.stable_chars = len("the stable block.")
+
+    await engine.run(turn)
+
+    assert handed == ["the stable block. what changes."]
+    assert turn.messages[0]["content"] == "the stable block. what changes."
+    assert "usage" not in [kind for kind, _ in events]
+    finished = dict(events)["engine_finished"]
+    assert finished["input_tokens"] == 10  # pi's own counts are still reported
+    assert not {"prefix_hash", "tools_chars", "stable_chars", "volatile_chars"} & set(finished)
+
+
 async def test_max_steps_aborts_the_run(tmp_path, monkeypatch):
     binary = _fake_pi(tmp_path, [{"call": "bash"}, {"call": "bash"}, {"call": "bash"},
                                  {"say": "x"}], monkeypatch)

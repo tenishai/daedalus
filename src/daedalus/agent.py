@@ -476,6 +476,7 @@ class Agent:
                 thinking=model_spec.thinking,
                 sampling=model_spec.sampling,
                 sampling_by_thinking=model_spec.sampling_by_thinking,
+                cache=model_spec.cache,
             )
         self.llm = llm
         self.memory = memory if memory is not None else self._memory_from_spec()
@@ -1262,6 +1263,7 @@ class Agent:
                 api_key=os.environ.get(model.api_key_env) if model.api_key_env else None,
                 timeout=model.request_timeout,
                 thinking=ThinkingSpec(mode="off"),
+                cache=model.cache,
             )
         return Lane(
             self.memory,
@@ -1807,6 +1809,7 @@ class Agent:
                 withheld=self._withheld_native,
                 memory=self.memory,
                 deadline=ends,
+                stable_chars=self._stable_chars(messages),
             )
         )
 
@@ -1948,6 +1951,27 @@ class Agent:
             "before acting on it.\n" + "\n".join(lines)
         )
 
+    def _stable_system(self) -> str:
+        """The system prompt's stable block: the persona, the owners' rules and the
+        skills index. It changes only when the bundle does, or when the owners
+        replace the rules, so it is the same text for every task until then, and a
+        provider's prompt cache can reuse it (and the tool definitions sent ahead
+        of it) from one task to the next. Everything that can differ between two
+        tasks comes after it (Agent._messages)."""
+        system = self.bundle.persona
+        if self._rules.text:
+            system += f"\n\n{self._rules.text}"
+        return system + self._skills_index()
+
+    def _stable_chars(self, messages: list[dict]) -> int:
+        """Where the stable block ends in `messages`' system prompt, for the engine
+        (EngineTurn.stable_chars). 0 when the prompt does not open with today's
+        stable block: a checkpoint written before the bundle or its rules changed."""
+        stable = self._stable_system()
+        system = messages[0] if messages and messages[0].get("role") == "system" else {}
+        content = system.get("content")
+        return len(stable) if isinstance(content, str) and content.startswith(stable) else 0
+
     def _warn_on_unusable_skills(self) -> None:
         """Say so, at load time, when an assigned skill cannot work.
 
@@ -1982,12 +2006,19 @@ class Agent:
     ) -> list[dict]:
         # Two parts. The clock, the person speaking and recalled rows differ for nearly
         # every task, so they go at the top of the newest message and leave a system
-        # message whose tokens can be cached (#297). Notices stay in the system message,
-        # with the operator's other rules, and change it when they differ. The top of
-        # the newest message rather than the end of the system prompt, because that is
-        # what measured better: on a llama.cpp server running Qwen4 35B a clock at the
-        # end of the system prompt reused no tokens, and one here reused everything
-        # before this message. Why the first reused nothing isn't known.
+        # message whose tokens can be cached (#297). The top of the newest message
+        # rather than the end of the system prompt, because that is what measured
+        # better: on a llama.cpp server running Qwen4 35B a clock at the end of the
+        # system prompt reused no tokens, and one here reused everything before this
+        # message. Why the first reused nothing isn't known.
+        #
+        # The system message itself is two blocks, in this order. The stable block
+        # (_stable_system: the persona, the owners' rules, the skills index) is the
+        # same for every task until the bundle changes. After it comes what can differ
+        # between two tasks: what the agent always keeps in mind, which moves when a
+        # row is saved or confirmed, the Notices, and the note on how messages open.
+        # The engine puts a prompt-cache marker where the stable block ends, so a
+        # saved row or a new Notice costs the small block after it and nothing more.
         #
         # The clock is there because the model has none of its own: without it one agent
         # said it didn't know the date and another invented one (issue #171). Read when
@@ -2000,18 +2031,13 @@ class Agent:
         now = _utc_now().astimezone(UTC)
         # The owners' rules come right after the persona, before anything recalled:
         # standing orders, not something the model has to find (daedalus.guardrails).
-        system = self.bundle.persona
-        if self._rules.text:
-            system += f"\n\n{self._rules.text}"
+        system = self._stable_system()
         # `kept` is None unless the bundle says memory.weighted (#315). What the
-        # agent always keeps in mind changes only when a row is saved or
-        # confirmed, so it stays in the system prompt.
+        # agent always keeps in mind is in every prompt, so it stays in the system
+        # prompt; it opens the block after the stable one, because its rows move.
         always = reading.always_block(kept["always"]) if kept else ""
         if always:
             system += f"\n\n{always}"
-        index = self._skills_index()
-        if index:
-            system += index
         fresh = f"{_CLOCK_HEADING}\n" + _clock_lines(now)
         person = (
             reading.person_block(kept["speaker"], kept["person"], kept["always"], kept["who"])

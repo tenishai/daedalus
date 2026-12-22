@@ -15,6 +15,7 @@ import json
 import re
 
 from daedalus.engines.base import EngineTurn
+from daedalus.llm import messages_marked, prefix_facts, tools_marked
 from daedalus.protocols import LLM, ToolCall
 from daedalus.task import ReasonCode, Task, TaskState
 from daedalus.tools.ask import ASK_TOOL, BLANK_QUESTION, question_of
@@ -383,10 +384,24 @@ class LiteLLMEngine:
     def __init__(self, llm: LLM):
         self.llm = llm
 
+    def _caching(self) -> bool:
+        """Whether this client wants prompt-cache markers on its requests
+        (LiteLLMClient.caches, from the bundle's model.cache). A client that does
+        not say so is sent none."""
+        return getattr(self.llm, "caches", False) is True
+
     async def run(self, turn: EngineTurn) -> Task:
         task, messages, allowed = turn.task, turn.messages, turn.tools
         spec, emit = turn.spec, turn.emit
-        llm_tools = [_to_openai(tool) for tool in allowed] or None
+        # By name, whatever order the providers listed them in: the tool definitions
+        # open the part of a request a provider's prompt cache can reuse, and a
+        # listing that comes back in another order would otherwise read as a new one.
+        llm_tools = [
+            _to_openai(tool) for tool in sorted(allowed, key=lambda tool: tool["name"])
+        ] or None
+        caching = self._caching()
+        sent_tools = tools_marked(llm_tools) if caching else llm_tools
+        stable_chars = turn.stable_chars
         by_munged = {_munge(tool["name"]): tool["name"] for tool in allowed}
         by_bare: dict[str, list[str]] = {}
         for tool in allowed:
@@ -411,10 +426,19 @@ class LiteLLMEngine:
         async def ask(sent: list[dict]):
             """One model call with its usage, budget and trace events, and text
             salvage. Returns (response, tool calls, cut by max_tokens)."""
-            response = await self.llm.complete(sent, tools=llm_tools)
+            # Markers go on a copy: `sent` is the list the loop keeps and checkpoints.
+            request = messages_marked(sent, stable_chars=stable_chars) if caching else sent
+            response = await self.llm.complete(request, tools=sent_tools)
             # One event per model call, budget or not (#268): the run record and
-            # log-summed token totals both read it.
-            emit("usage", model=getattr(self.llm, "model", None), **response.usage_fields())
+            # log-summed token totals both read it. The hash and sizes say what the
+            # cacheable opening of this request was, so a call that read nothing
+            # from the cache can be told from one whose opening changed.
+            emit(
+                "usage",
+                model=getattr(self.llm, "model", None),
+                **response.usage_fields(),
+                **prefix_facts(sent, llm_tools, stable_chars=stable_chars),
+            )
             truncated = response.finish_reason == "length"
             if truncated:
                 # Silent truncation looks like a complete reply to every
@@ -761,14 +785,25 @@ class LiteLLMEngine:
             "you cannot call any tools. Using only what you have already found, give "
             "your best answer now, and say plainly what you did not get to."
         )
+        sent = [*messages, {"role": "user", "content": ask}]
+        # No marker on the last message: this call offers no tools, so its opening
+        # is not the one the loop's calls wrote, and nothing reads what it would write.
+        request = (
+            messages_marked(sent, stable_chars=turn.stable_chars, tail=False)
+            if self._caching()
+            else sent
+        )
         try:
-            response = await self.llm.complete(
-                [*messages, {"role": "user", "content": ask}], tools=None
-            )
+            response = await self.llm.complete(request, tools=None)
         except LLMError as exc:
             turn.emit("wrap_up", ok=False, error=str(exc)[:500])
             return None
-        turn.emit("usage", model=getattr(self.llm, "model", None), **response.usage_fields())
+        turn.emit(
+            "usage",
+            model=getattr(self.llm, "model", None),
+            **response.usage_fields(),
+            **prefix_facts(sent, None, stable_chars=turn.stable_chars),
+        )
         budget.spend(response.tokens_spent())
         if response.reasoning:
             turn.emit("reasoning", text=response.reasoning)
