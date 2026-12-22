@@ -1083,11 +1083,11 @@ class Agent:
         # A BACKGROUND TASK SPAWNED BELOW THIS LINE INHERITS THE CONTEXT,
         # because asyncio.create_task copies it (#40 r1 Nit, daedalus#42): the
         # delegation depth, current_context_id and the event context (the run
-        # recorder is set only further down). _start_revision_pass, the one spawner reachable from here
-        # (_handle_teach and _handle_knowledge), therefore starts its pass in an
-        # empty contextvars.Context(), so the pass is a fresh chain at depth 1
-        # whose events carry no task context. Any new spawn from this path must
-        # do the same.
+        # recorder is set only further down). _start_revision_pass, the one
+        # spawner reachable from here (_handle_teach and _handle_knowledge),
+        # therefore starts its pass in an empty contextvars.Context(), so the
+        # pass is a fresh chain at depth 1 whose events carry no task context.
+        # Any new spawn from this path must do the same.
         marker = task.metadata.get(SYSTEM_TASK_KEY)
         if marker is not None:
             return await self._dispatch_system_task(marker, task)

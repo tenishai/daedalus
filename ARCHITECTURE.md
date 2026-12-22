@@ -2,7 +2,7 @@
 card: repo-card:daedalus
 updated: 2026-12-21
 anchor: pyproject.toml sha=c26276340073622424ea6c5f81dd088dace44a0f
-anchor: src/daedalus/agent.py sha=51bee48a3035eee39cc89f98ec1dca52f2fabcf3
+anchor: src/daedalus/agent.py sha=53a1571ea0f50a733c725a2fe081525dd70b1654
 ---
 # daedalus — repo card
 
