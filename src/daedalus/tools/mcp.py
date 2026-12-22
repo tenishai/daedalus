@@ -89,6 +89,10 @@ class MCPToolProvider:
                env: {...}}, ...]  — `name` defaults to server<N>.
     """
 
+    # Each server is a service: its tools' definitions may wait for tools.open
+    # (tools.defer_over, daedalus/tools/open.py).
+    deferrable = True
+
     def __init__(self, servers: list[dict]):
         self._configs: dict[str, dict] = {}
         for index, server in enumerate(servers):

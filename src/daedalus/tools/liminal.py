@@ -104,6 +104,10 @@ def _is_loopback(url: str) -> bool:
 
 
 class LiminalToolProvider:
+    # A gateway can list many servers' tools: their definitions may wait for
+    # tools.open (tools.defer_over, daedalus/tools/open.py).
+    deferrable = True
+
     def __init__(
         self,
         url: str,

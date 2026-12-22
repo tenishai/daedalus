@@ -241,6 +241,23 @@ def _with_withheld_note(messages: list[dict], withheld: set[str]) -> list[dict]:
     return [{**system, "content": system["content"] + note}, *messages[1:]]
 
 
+def _with_services_index(messages: list[dict], stable: str, index: str) -> list[dict]:
+    """`messages` with the list of services (tools.defer_over) at the end of the
+    system prompt's stable block, which is where `stable` ends. Once: a resumed
+    task's checkpointed prompt already carries a list there. A prompt that does not
+    open with `stable` is left alone; the `tools.open` definition names the services."""
+    from daedalus.tools.open import INDEX_HEADING
+
+    system = messages[0] if messages else {}
+    content = system.get("content")
+    if system.get("role") != "system" or not isinstance(content, str):
+        return messages
+    rest = content[len(stable):]
+    if not content.startswith(stable) or rest.startswith(f"\n\n{INDEX_HEADING}\n"):
+        return messages
+    return [{**system, "content": stable + index + rest}, *messages[1:]]
+
+
 _REFUSED_HEADING = "## Tools refused to you in this run"
 
 
@@ -487,6 +504,11 @@ class Agent:
         self._turns_running = 0
         self._upkeep = self._upkeep_from_spec()
         self.tools = tools if tools is not None else self._tools_from_spec()
+        # Which services each conversation has open (tools.defer_over). In this
+        # process only, and bounded: see daedalus/tools/open.py.
+        from daedalus.tools.open import OpenServices
+
+        self._open_services = OpenServices()
         # At load whenever it is set, not only when a root uses {workspace}: the Claude
         # Code engine runs in the workspace too (Prudence on PR 248).
         self._workspace_parent()
@@ -1775,6 +1797,21 @@ class Agent:
             workspace.hide_bound(spec, binds[spec["name"]]) if spec["name"] in binds else spec
             for spec in allowed
         ]
+        # Tools opened on demand, after everything above: `allowed` is already what
+        # this agent may call in this run (tools.allow, the gates nobody can approve,
+        # a colleague's task, the bound arguments), and the split only chooses which
+        # of those definitions the model is sent before it asks. `allowed_names` and
+        # call_tool below still cover them all.
+        deferral = self._deferral(task, allowed)
+        index = ""
+        if deferral is not None:
+            index = deferral.index()
+            messages = _with_services_index(messages, self._stable_system(), index)
+            self._emit(
+                "tools_deferred",
+                services={name: len(specs) for name, specs in deferral.services.items()},
+                open=list(deferral.open),
+            )
 
         async def call_tool(name: str, arguments: dict) -> str:
             if name in binds and name in allowed_names:
@@ -1809,7 +1846,8 @@ class Agent:
                 withheld=self._withheld_native,
                 memory=self.memory,
                 deadline=ends,
-                stable_chars=self._stable_chars(messages),
+                stable_chars=self._stable_chars(messages, index),
+                deferral=deferral,
             )
         )
 
@@ -1866,6 +1904,38 @@ class Agent:
         if getattr(provider, "knowledge_only", False) is True:
             return True
         return name in (getattr(provider, "knowledge_only_names", None) or ())
+
+    def _deferrable(self, name: str) -> bool:
+        """May the definition of `name` wait until the model opens its service
+        (tools.defer_over)? Its provider opts IN with `deferrable = True` (a tool
+        gateway, stdio MCP servers), asked for as _knowledge_only asks. The default
+        is no: the agent's own tools are sent on every call."""
+        provider = self.tools
+        owner_of = getattr(provider, "provider_of", None)
+        if owner_of is not None:
+            provider = owner_of(name)
+        return getattr(provider, "deferrable", False) is True
+
+    def _deferral(self, task: Task, allowed: list[dict]):
+        """This task's split of `allowed` into the tools that are always sent and
+        the services opened on demand (daedalus/tools/open.py), or None: the bundle
+        sets no `tools.defer_over`, the engine is not litellm (the agent the other
+        engines run lists its own tools), or the deferrable tools are no more than
+        that many. `allowed` is the listing after every permission check."""
+        over = self.bundle.spec.tools.defer_over
+        if over is None or self.engine_name != "litellm":
+            return None
+        from daedalus.tools.open import Deferral, split
+
+        services = split(allowed, self._deferrable)
+        if sum(len(specs) for specs in services.values()) <= over:
+            return None
+        lines = self.bundle.spec.tools.services
+        return Deferral(
+            services=services,
+            lines={name: lines.get(name, "") for name in services},
+            open=self._open_services.start_turn(task.context_id or task.id, services),
+        )
 
     async def _allowed_tools(self) -> list[dict]:
         """Tier-1 ceiling, enforced at listing: the model never sees a tool it
@@ -1963,11 +2033,13 @@ class Agent:
             system += f"\n\n{self._rules.text}"
         return system + self._skills_index()
 
-    def _stable_chars(self, messages: list[dict]) -> int:
+    def _stable_chars(self, messages: list[dict], index: str = "") -> int:
         """Where the stable block ends in `messages`' system prompt, for the engine
         (EngineTurn.stable_chars). 0 when the prompt does not open with today's
-        stable block: a checkpoint written before the bundle or its rules changed."""
-        stable = self._stable_system()
+        stable block: a checkpoint written before the bundle or its rules changed.
+        `index` is the list of services that ends the block when this task's tools
+        are opened on demand (_with_services_index)."""
+        stable = self._stable_system() + index
         system = messages[0] if messages and messages[0].get("role") == "system" else {}
         content = system.get("content")
         return len(stable) if isinstance(content, str) and content.startswith(stable) else 0

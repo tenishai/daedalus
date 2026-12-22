@@ -350,7 +350,11 @@ def tools_marked(tools: list[dict] | None) -> list[dict] | None:
 
 
 def prefix_facts(
-    messages: list[dict], tools: list[dict] | None, *, stable_chars: int = 0
+    messages: list[dict],
+    tools: list[dict] | None,
+    *,
+    stable_chars: int = 0,
+    opened: list[dict] | None = None,
 ) -> dict:
     """What a `usage` event says about the opening of the request a provider can
     cache: a short hash of the tool definitions in the order sent plus the stable
@@ -360,22 +364,35 @@ def prefix_facts(
     Two model calls with one hash sent the same cacheable opening, so a call among
     them that read nothing from the cache was not caused by what daedalus sent. A
     hash that differs says the opening changed, and the sizes say where.
+
+    `opened` is for a request whose tools are opened on demand (tools.defer_over):
+    `tools` is then the definitions that are always sent, and `opened` the ones sent
+    after them because their service is open. They are not in the hash, which stays
+    the same as services open, and their size is reported as `opened_chars`. A call
+    that read less from the cache than the one before, with one hash and another
+    `opened_chars`, is a service that was opened between them. None (every other
+    request) adds no field.
     """
     stable, volatile = system_split(messages, stable_chars)
-    tools_text = (
-        json.dumps(tools, separators=(",", ":"), ensure_ascii=False, default=str)
-        if tools
-        else ""
-    )
+    tools_text = _definitions_text(tools)
     digest = hashlib.sha256(tools_text.encode("utf-8", "surrogatepass"))
     digest.update(b"\0")
     digest.update(stable.encode("utf-8", "surrogatepass"))
-    return {
+    facts = {
         "prefix_hash": digest.hexdigest()[:16],
         "tools_chars": len(tools_text),
         "stable_chars": len(stable),
         "volatile_chars": len(volatile),
     }
+    if opened is not None:
+        facts["opened_chars"] = len(_definitions_text(opened))
+    return facts
+
+
+def _definitions_text(tools: list[dict] | None) -> str:
+    if not tools:
+        return ""
+    return json.dumps(tools, separators=(",", ":"), ensure_ascii=False, default=str)
 
 
 class LiteLLMClient:

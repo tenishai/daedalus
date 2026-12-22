@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from daedalus.bundle import AgentSpec
     from daedalus.protocols import Budget, CheckpointStore, MemoryStore
     from daedalus.task import Task
+    from daedalus.tools.open import Deferral
 
 
 @dataclass
@@ -68,6 +69,12 @@ class EngineTurn:
     # agent (claude-code, pi) do not read it: that agent builds its own requests.
     # 0 = not known.
     stable_chars: int = 0
+    # Set when some of `tools` wait to be opened (tools.defer_over): which they are,
+    # by service, and which services this conversation has open. The litellm engine
+    # sends the rest, the built-in `tools.open`, and then the open services' tools;
+    # `tools` still holds every tool the agent may call. None = every tool is sent,
+    # and the Agent sets it for no other engine.
+    deferral: Deferral | None = None
 
 
 class Engine(Protocol):
