@@ -8,7 +8,7 @@ import json
 import click
 
 import daedalus
-from daedalus.agent import Agent, usage_text
+from daedalus.agent import OPERATOR_LANES, Agent, usage_text
 from daedalus.bundle import BundleError
 from daedalus.llm import LLMError
 from daedalus.memory.secret import redact
@@ -97,7 +97,8 @@ def _short(text: str, limit: int = 200) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-#: The six operator-gate events, named exactly rather than matched by suffix.
+#: The operator-gate events (two per lane in agent.OPERATOR_LANES), named exactly
+#: rather than matched by suffix.
 #:
 #: A SUFFIX TEST WAS TOO LOOSE AND SWALLOWED TWO STRANGERS (#49 r2 pre-pass).
 #: `kind.endswith(("_allowed", "_refused"))` also caught
@@ -114,7 +115,7 @@ def _short(text: str, limit: int = 200) -> str:
 #: without renaming an event the kaminos pane already consumes.
 _OPERATOR_GATE_EVENTS = frozenset(
     f"{lane}_{decision}"
-    for lane in ("teach", "knowledge", "tool")
+    for lane in OPERATOR_LANES
     for decision in ("allowed", "refused")
 )
 
@@ -125,6 +126,62 @@ _OPERATOR_GATE_EVENTS = frozenset(
 #: log line already written. So the log says the call happened and how long
 #: its text was, never the text (#316).
 _MEMORY_TOOLS = frozenset({REMEMBER_TOOL, LOOKUP_TOOL})
+
+
+def _err(event: dict, key: str = "error") -> str:
+    """An event's error text, redacted and cut to 500 characters (a local model's
+    out-of-memory message runs ~330 and its useful part is at the end, #101)."""
+    value = event.get(key)
+    if isinstance(value, list | tuple):
+        value = ", ".join(map(str, value))
+    return _short(redact(str(value)), 500)
+
+
+#: One-line forms for events that are not worth an arm each. Each takes the event
+#: and returns the text after the two-space indent. Anything that carries a person's
+#: words is left out of the line (counts and names only), as for the memory tools.
+_EVENT_LINES = {
+    "wrap_up": lambda e: (
+        "[wrap-up] wrote a partial answer"
+        if e.get("ok")
+        else f"[wrap-up] failed: {_err(e)}"
+        if e.get("error")
+        else "[wrap-up] the model returned no text"
+    ),
+    "context_limit": lambda e: (
+        f"[limit] context limit reached at {e.get('input_tokens')} input tokens"
+    ),
+    "repeat_limit": lambda e: (
+        f"[limit] stopped: {e.get('name')} called {e.get('count')} times in a row"
+    ),
+    "repeat_refused": lambda e: f"[limit] refused repeat call {e.get('count')} of {e.get('name')}",
+    "loop_limit": lambda e: f"[limit] loop stopped: {e.get('reason')}",
+    "task_timeout": lambda e: f"[limit] task timed out after {e.get('seconds')}s",
+    "spend_limit_reached": lambda e: f"[limit] spend limit reached: {_err(e)}",
+    "tool_refused": lambda e: f"[tool] refused: {_err(e)}",
+    "tool_provider_error": lambda e: f"[tools] provider unavailable: {_err(e)}",
+    "tool_provider_refused": lambda e: f"[tools] provider(s) refused: {_err(e, 'errors')}",
+    "system_task_refused": lambda e: f"[system] refused unknown task {e.get('marker')!r}",
+    "journal_error": lambda e: f"[journal] write failed: {_err(e)}",
+    "turn_record_error": lambda e: f"[memory] turn not recorded: {_err(e)}",
+    "learnings_error": lambda e: f"[learnings] failed: {_err(e)}",
+    "learnings_blocked": lambda e: f"[learnings] reply blocked by a rule: {_err(e, 'detail')}",
+    "learnings_proposed": lambda e: f"[learnings] proposed {e.get('count')} candidate(s)",
+    "teach_stored": lambda e: (
+        f"[teach] stored {e.get('entries')} entr(ies) from {e.get('source')}"
+    ),
+    "knowledge_stored": lambda e: (
+        f"[knowledge] stored {e.get('entries')} entr(ies) from {e.get('source')}"
+    ),
+    "knowledge_deleted": lambda e: (
+        f"[knowledge] deleted {e.get('entries')} entr(ies) from {e.get('source')}"
+    ),
+    "tool_stored": lambda e: f"[tool] stored {e.get('filename')}",
+}
+
+#: Events -v deliberately leaves out: `usage` is per model call (the task's total is
+#: `task_usage`), `engine_finished` is printed by `_print_usage` on every run.
+_QUIET_EVENTS = frozenset({"usage", "engine_finished"})
 
 
 def _print_event(event: dict) -> None:
@@ -197,6 +254,17 @@ def _print_event(event: dict) -> None:
         # makes that plan executable belongs in this diff, not in the issue.
         lane, _, decision = kind.rpartition("_")
         click.echo(f"  [{lane}] {decision} for sub={event['sub']}")
+    elif kind in _EVENT_LINES:
+        click.echo(f"  {_EVENT_LINES[kind](event)}")
+    elif kind not in _QUIET_EVENTS:
+        # A new event must not be invisible (#101): name it, with its numbers and
+        # flags (never its text, which may be a person's words).
+        plain = " ".join(
+            f"{key}={value}"
+            for key, value in event.items()
+            if key != "type" and isinstance(value, bool | int | float)
+        )
+        click.echo(f"  [event] {kind}{' ' + plain if plain else ''}")
 
 
 def _usage_line(event: dict) -> str | None:

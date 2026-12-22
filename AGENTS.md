@@ -66,10 +66,12 @@ right.
   the same commit or CI fails.
 - **Operator-gate events are matched by exact name**, in the `_OPERATOR_GATE_EVENTS`
   frozenset in `src/daedalus/cli.py` — deliberately not by suffix. The comment there
-  records the incident (#49) where a suffix match swallowed two unrelated events. Adding a
-  gate event means adding it to that set explicitly. Today the set holds teach, knowledge
-  and tool, so `run -v` renders those three; the learnings and guardrails lanes emit gate
-  events that `-v` does not render yet.
+  records the incident (#49) where a suffix match swallowed two unrelated events. The set
+  is built from `OPERATOR_LANES` in `agent.py`, so a new lane renders under `run -v` once
+  it is added there; a test fails if `_operator_gate` is called with a lane that is not.
+  Any other event type still prints something under `-v`: the fallback names it
+  (`[event] <type>` with its numbers and flags), and an event that should stay quiet goes
+  in `_QUIET_EVENTS`.
 - **Golden bundles are documentation.** `tests/golden/<name>/` bundles are loaded and
   round-tripped as tests. A new bundle-format feature wants a golden fixture, not only a
   unit test.

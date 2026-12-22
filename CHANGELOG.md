@@ -27,6 +27,14 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ### Fixed
 
+- **`daedalus run -v` shows the events it used to drop.** A failed wrap-up (with its error, now
+  kept to 500 characters), the context limit, a repeated-call stop, a task timeout, a refused or
+  failing tool provider, journal and learnings errors, and what teach, knowledge and tool
+  writes stored all print a line. The learnings and guardrails gate decisions print too, so
+  all five operator lanes show which `sub` reached them. An event with no line of its own
+  prints `[event] <type>` and its numbers instead of nothing. The stop message for a model
+  stuck repeating a call now ends "Try rephrasing the ask." (issues 101 and
+  284).
 - **A background revision pass no longer inherits the delegation depth of the task that started it.**
   `asyncio.create_task` copies the caller's context, so a pass started from a teach or knowledge
   task stamped its colleague re-ask with that task's depth plus one, and a deep parent chain could

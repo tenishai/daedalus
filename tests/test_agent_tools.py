@@ -781,6 +781,9 @@ async def test_the_call_that_reaches_max_repeats_is_refused_and_one_more_ends_th
     assert task.agent_text().startswith(
         "I had to stop before finishing -- I kept making the same files.read call"
     )
+    # Raising max_repeats only lets a looping model loop longer: point at the ask (#101).
+    assert "Try rephrasing the ask." in task.agent_text()
+    assert "raise the limit" not in task.agent_text()
     assert {"type": "repeat_refused", "name": "files.read", "count": 3} in events
     assert {"type": "repeat_limit", "name": "files.read", "count": 3} in events
 
