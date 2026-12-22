@@ -194,9 +194,9 @@ def _provenance(hit: dict) -> str:
 # the wrong day when a relative date sat inside a task, unless it wrote today's date first.
 _CLOCK_INSTRUCTIONS = (
     "Before you reason about any relative date (yesterday, last Tuesday, two weeks ago), "
-    "write out today's date and weekday from the lines above, and read the date from the "
-    "list instead of counting. When you build a search window or filter from a relative "
-    "date, say the dates you are using."
+    "write out today's date and weekday from the lines above. For a day in the past week, "
+    "read the date from the list instead of counting. When you build a search window or "
+    "filter from a relative date, say the dates you are using."
 )
 
 
