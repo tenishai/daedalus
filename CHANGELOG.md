@@ -6,6 +6,57 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+### Added
+
+- **Tools opened on demand: `tools.defer_over` and `tools.services`** (litellm engine
+  only; off unless the bundle sets `tools.defer_over`). When the tool gateway and stdio
+  MCP servers list more tools than `tools.defer_over` between them, the model is sent
+  the agent's own tools and one built-in, `tools.open {"services": [...]}`, and a
+  service's definitions from the step after it is opened. A service is the server
+  prefix of a tool's name. The system prompt's stable block ends with `## Services`,
+  one line per service from `tools.services` (prefix to one line, written by whoever
+  builds the bundle), and that list does not change as services open. Opened
+  definitions are sent after `tools.open`, which carries the tools' cache marker, by
+  service name and then tool name. A service stays open for the conversation, in the
+  running process; when a turn starts, the four used most recently stay open. A call
+  to a tool whose service is not open opens it and runs. `tools.open` needs no entry
+  in `tools.allow`. What the agent may call is unchanged: the allow list, the gates
+  and `tools.bind` are applied to the whole listing before it is split.
+- **`model.helper`: a second model for short questions beside a task**, as a model id
+  on the same endpoint and key as `model.id` (a tier word fails the bundle at load).
+  With tools opened on demand it is the router: asked, while the task reads its
+  memory, which services the newest message needs, it answers a JSON list of at most
+  three, and those are open before the first model call. It is shown the
+  `tools.services` lines, the first 1,500 characters of the message and the exchange
+  before it. **`tools.router_timeout`** (seconds, default 3, 0 = no router) is how
+  long the task waits; an answer that is late, fails or holds no list opens nothing
+  and the task goes on. Only names of services the task could open itself are taken
+  from the answer, and none of its text goes into the prompt.
+- **Trace events for both.** `tools_deferred` (each service and its tool count, and
+  what the conversation has open), `tools_opened` (the services, and `by`: `model`,
+  `call` or `router`) and `tools_routed` (`outcome`: `ok`, `timeout`, `error` or
+  `unparsed`, with the picks). The router's model call is a `usage` event with
+  `kind: router` and the helper's model id; the task's own record and `task_usage`
+  count the agent's model only. With tools opened on demand a `usage` event also
+  carries `opened_chars`, the size of the open services' definitions, and its
+  `prefix_hash` and `tools_chars` cover the tools up to and including `tools.open`, so
+  the hash stays the same as services open.
+- **Tool providers can say `deferrable = True`.** The gateway, liminal and stdio MCP
+  providers do. A provider that does not is sent on every call, as before.
+
+### Upgrading
+
+- No bundle or config change. A bundle without `tools.defer_over` sends the requests
+  0.18.0 sent, byte for byte, and its `usage` events have the same fields. Once a bundle
+  turns the router on, a reader of `usage` events sees ones that carry `kind: router`:
+  count them under their own `model`, not as a call of the agent's model.
+
+### Changed
+
+- **The memory filter asks `memory.filter_model`, then `model.helper`, then
+  `model.id`.** Before, it asked `memory.filter_model` or `model.id`. A bundle with no
+  `model.helper` is unchanged.
+
 ## [0.18.0] — 2026-12-22
 
 Adds `model.cache`, puts the part of the system prompt that stays the same first, and sends

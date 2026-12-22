@@ -67,7 +67,7 @@ same bundle must run either way. A model tier can also name the engine (below).
   if you list them in `engine.claude_code.builtin_tools`, its built-ins (Read, Grep,
   Bash). Cost: checkpoints, `on_exhausted`, `on_truncated`, `context_tokens`,
   `max_repeats`, `retry_malformed`, `compact` (Claude Code compacts on its own),
-  `model.thinking` and `model.cache` are not honoured. `model.sampling` and `model.sampling_by_thinking`
+  `model.thinking`, `model.cache` and `tools.defer_over` are not honoured. `model.sampling` and `model.sampling_by_thinking`
   are refused at load on a Claude `model.id` and ignored on any other; a claude-code
   tier in `tiers.yaml` may not set sampling at all.
   `model.budget.per_task_tokens` is refused at load. Claude Code approves some built-in
@@ -97,8 +97,8 @@ same bundle must run either way. A model tier can also name the engine (below).
   need their own variable listed there: `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`,
   `GIT_SSL_CAINFO`.
   Not honoured, as for claude-code: checkpoints, `on_exhausted`, `on_truncated`,
-  `context_tokens`, `max_repeats`, `retry_malformed`, `compact`, `model.thinking` and
-  `model.cache` (pi places its own cache markers);
+  `context_tokens`, `max_repeats`, `retry_malformed`, `compact`, `model.thinking`,
+  `model.cache` (pi places its own cache markers) and `tools.defer_over`;
   `model.budget.per_task_tokens` is refused at load. `tools.max_steps` counts pi's turns.
   Needs the `pi` extra when the bundle has tools.
 
@@ -269,7 +269,8 @@ and gateway issue-tracker tools; it needs those two blocks on. `tools.gateway.ur
   out to hold a secret (a password, a code phrase, a lock combination), the lane
   takes it out again and blanks the lines it was said in, the one thing it ever
   removes. `memory.filter_model` names a smaller model for the
-  lane on the agent's own endpoint and key; a very small model answers the question
+  lane on the agent's own endpoint and key (without it the lane asks `model.helper`
+  when the bundle sets one, else the agent's own model); a very small model answers the question
   less reliably, so try it on your own conversations first. Turn `memory.weighted`
   on with it, so low rows are shown only to the person who said them. Reach for it
   when: the agent should learn from the people it works with, not only from its
@@ -363,6 +364,25 @@ be started with its tool-call parser enabled; see vLLM's tool-calling docs for t
   `prefix_hash` and the sizes `tools_chars`, `stable_chars` and `volatile_chars`: the
   same hash on two calls means the same opening was sent, so a call that read nothing
   from the cache was not caused by the prompt changing.
+- **`tools.defer_over`** (a count; unset: off; litellm engine only): send a service's
+  tool definitions only once the model opens it. When the tool gateway and MCP servers
+  list more tools than this between them, the model gets the agent's own tools, one
+  built-in `tools.open`, and a `## Services` list in its instructions; a service's
+  definitions arrive on the step after it is opened and stay for the conversation
+  (four services at most from one turn to the next). **`tools.services`** gives each
+  service one line saying what it is for, keyed by the prefix of its tools' names
+  (`github: Pull requests and issues.`). What the agent may call is the same either
+  way: `tools.allow`, the gates and `tools.bind` apply first. Reach for it when: the
+  agent is allowed many gateway tools and most tasks use few of them. 10 is a
+  reasonable count to start from.
+- **`model.helper`** (a model id on the same endpoint and key as `model.id`; unset: no
+  helper): a second, smaller model for the short questions asked beside a task. With
+  `tools.defer_over` and `tools.services` it picks the services a message needs while
+  the task reads its memory, so they are open before the first model call;
+  **`tools.router_timeout`** (seconds, default 3, 0 = off) is how long the task waits
+  for that answer before going on with nothing opened. The memory filter asks it too,
+  unless `memory.filter_model` names another. Its calls are `usage` events with
+  `kind: router`. A tier word is not accepted here.
 - **`tools.max_steps`** (unset: no count of steps), **`tools.context_tokens`**,
   **`tools.max_repeats`** (default 5): when the loop counts as exhausted before its time
   is up. A model that makes the same call with the same arguments `max_repeats` times in
