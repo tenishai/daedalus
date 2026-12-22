@@ -6,6 +6,12 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+## [0.17.0] — 2026-12-21
+
+Adds the pi engine, and gives the pi and claude-code engines an allowlisted environment
+instead of daedalus's whole one. A bundle whose agent's commands need a variable outside the
+allowlist must now list it in `engine.pi.env` or `engine.claude_code.env`.
+
 ### Security
 
 - **Claude Code no longer inherits daedalus's whole environment.** Under `--engine claude-code`,
