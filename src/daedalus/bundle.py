@@ -814,8 +814,27 @@ class ClaudeCodeSpec(_WarnExtra):
     # on; "stop" ends the run. An explicit choice, never a fall-through (architect
     # pattern cfa4619c74d518cb).
     on_denied: Literal["continue", "stop"] = "continue"
-    # CLAUDE_CONFIG_DIR for the child. None = inherit the operator's environment.
+    # CLAUDE_CONFIG_DIR for the child. None = the operator's own, passed through when set.
     config_dir: str | None = None
+    # Names of the operator's environment variables Claude Code gets, beyond the basics
+    # and its own login variables the engine always passes (engines/claude_code.py:
+    # engines/base.py's BASE_ENV, then CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY,
+    # ANTHROPIC_AUTH_TOKEN, ANTHROPIC_BASE_URL, CLAUDE_CONFIG_DIR). Claude Code gets
+    # nothing else from daedalus's environment, so daedalus's own secrets (a Slack token,
+    # a provider key, an A2A secret) stay out of it and of every command it runs (issue
+    # 353). List what the agent's work needs (GH_TOKEN for a wright; Bedrock or Vertex
+    # routing). Claude Code's commands can read every name listed here, the login
+    # variables, and a proxy URL's user:password.
+    env: list[str] = Field(default_factory=list)
+
+    @field_validator("env")
+    @classmethod
+    def _variable_names(cls, names: list[str]) -> list[str]:
+        for name in names:
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                raise ValueError(f"engine.claude_code.env lists variable names, not {name!r}")
+        return names
+
     # The directory Claude Code works in (tenishai/daedalus#242). None = wherever
     # `daedalus run` started. `~` is expanded; a path that isn't a directory fails the
     # load when this engine runs the bundle. Claude Code auto-approves read-only tools

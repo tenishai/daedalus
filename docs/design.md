@@ -146,6 +146,11 @@ engine:                                 # used with --engine claude-code (§2.3b
     builtin_tools: [Read, Grep]         # Claude Code built-ins allowed; default none
     permission_mode: default            # default | dontAsk | acceptEdits | plan
     on_denied: continue                 # continue | stop, when a gate denies a built-in
+    env: [GH_TOKEN]                     # variables Claude Code gets beyond the basics and its
+                                        # login (ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN,
+                                        # ...); nothing else of daedalus's environment reaches
+                                        # it or its commands. They can read every name listed,
+                                        # and anything of daedalus's user under /proc.
     # binary, model, config_dir, cwd: optional; unset = the SDK's bundled CLI,
     # the config dir's model, the operator's CLAUDE_CONFIG_DIR, and the directory
     # daedalus started in (#242)

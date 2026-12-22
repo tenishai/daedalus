@@ -2,6 +2,10 @@
 approval callback, the tool handlers, and how a result becomes a task. No live Claude:
 a fake `query` yields real SDK message objects."""
 
+import json
+import os
+import stat
+import subprocess
 import sys
 
 import pytest
@@ -11,6 +15,7 @@ sdk = pytest.importorskip("claude_agent_sdk", reason="the claude-code extra is n
 from daedalus.agent import Agent  # noqa: E402
 from daedalus.bundle import Bundle, BundleError, ClaudeCodeSpec  # noqa: E402
 from daedalus.engines import EngineTurn  # noqa: E402
+from daedalus.engines.base import BASE_ENV  # noqa: E402
 from daedalus.engines.claude_code import ClaudeCodeEngine  # noqa: E402
 from daedalus.protocols import NoBudget, NoCheckpoints  # noqa: E402
 from daedalus.task import ReasonCode, Task, TaskState  # noqa: E402
@@ -64,6 +69,69 @@ def _fake_query(*messages, seen=None):
     return query
 
 
+def _fake_cli(tmp_path):
+    """An executable `claude` that prints its arguments and environment as JSON."""
+    path = tmp_path / "fake-claude"
+    path.write_text(
+        f'#!{sys.executable}\nimport json, os, sys\n'
+        'print(json.dumps({"args": sys.argv[1:], "env": dict(os.environ)}))\n'
+    )
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
+def _launched(tmp_path, monkeypatch, spec, secrets):
+    """What a fake CLI sees when started the way the SDK starts it: its environment is
+    os.environ plus options.env, run through the launcher cli_path names."""
+    for name, value in secrets.items():
+        monkeypatch.setenv(name, value)
+    o = ClaudeCodeEngine(spec).options(_turn(tmp_path), sdk, "p")
+    sdk_added = {"CLAUDE_CODE_ENTRYPOINT": "sdk-py", "CLAUDE_AGENT_SDK_VERSION": "9"}
+    out = subprocess.run(
+        [o.cli_path, "--output-format", "stream-json"], capture_output=True, text=True,
+        env={**os.environ, **sdk_added, **o.env}, check=True,
+    )
+    return json.loads(out.stdout)
+
+
+def test_claude_code_gets_only_the_basics_its_login_and_the_names_the_bundle_lists(
+    tmp_path, monkeypatch
+):
+    """Issue 353: the SDK merges os.environ into the child's, so the launcher trims it."""
+    spec = ClaudeCodeSpec(binary=str(_fake_cli(tmp_path)), env=["GH_TOKEN"])
+    seen = _launched(tmp_path, monkeypatch, spec, {
+        "SLACK_BOT_TOKEN": "xoxb-secret", "LITELLM_API_KEY": "sk-secret",
+        "A2A_SECRET": "s", "GH_TOKEN": "ghp_listed", "ANTHROPIC_API_KEY": "sk-ant-login",
+        "HTTPS_PROXY": "http://proxy:3128",
+    })
+    env = seen["env"]
+    assert seen["args"] == ["--output-format", "stream-json"]
+    for secret in ("SLACK_BOT_TOKEN", "LITELLM_API_KEY", "A2A_SECRET"):
+        assert secret not in env
+    assert "DAEDALUS_CC_REAL" not in env and "DAEDALUS_CC_ENV" not in env
+    assert env["GH_TOKEN"] == "ghp_listed"
+    assert env["ANTHROPIC_API_KEY"] == "sk-ant-login"
+    assert env["HTTPS_PROXY"] == "http://proxy:3128"
+    assert env["DAEDALUS_ENGINE_CHILD"] == "1"
+    assert env["CLAUDE_CODE_ENTRYPOINT"] == "sdk-py"  # what the SDK itself sets survives
+    assert env["CLAUDE_AGENT_SDK_VERSION"] == "9"
+    allowed = {*BASE_ENV, "ANTHROPIC_API_KEY", "GH_TOKEN", "DAEDALUS_ENGINE_CHILD",
+               "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_VERSION", "PWD"}
+    assert set(env) - {"__CF_USER_TEXT_ENCODING"} <= allowed  # macOS adds that one itself
+
+
+def test_the_config_dir_reaches_claude_code_and_wins_over_the_operators(tmp_path, monkeypatch):
+    spec = ClaudeCodeSpec(binary=str(_fake_cli(tmp_path)), config_dir="/cfg/agent")
+    seen = _launched(tmp_path, monkeypatch, spec, {"CLAUDE_CONFIG_DIR": "/operator/own"})
+    assert seen["env"]["CLAUDE_CONFIG_DIR"] == "/cfg/agent"
+
+
+@pytest.mark.parametrize("bad", ["", "A=B", "GH_*", "has space", "1ST"])
+def test_engine_claude_code_env_takes_only_variable_names(bad):
+    with pytest.raises(ValueError, match="variable names"):
+        ClaudeCodeSpec(env=[bad])
+
+
 # -- options ---------------------------------------------------------------------
 
 
@@ -79,13 +147,73 @@ def test_options_keep_workspace_settings_out_and_only_our_tools_pre_approved(tmp
     assert o.max_turns is None  # no count of turns unless the bundle sets one; time bounds it
     assert o.env["DAEDALUS_ENGINE_CHILD"] == "1"
     assert "CLAUDE_CONFIG_DIR" not in o.env
-    assert o.cli_path is None  # the SDK then uses its bundled CLI (tenishai/agents#51)
+    # The SDK runs our launcher, which runs its bundled CLI (tenishai/agents#51), when the
+    # wheel has one, else `claude` on PATH.
+    assert o.cli_path != o.env["DAEDALUS_CC_REAL"]
+    assert o.env["DAEDALUS_CC_REAL"].endswith("claude")
     assert o.model is None
 
 
-def test_options_pass_a_configured_binary(tmp_path):
-    o = ClaudeCodeEngine(ClaudeCodeSpec(binary="/opt/claude")).options(_turn(tmp_path), sdk, "p")
-    assert o.cli_path == "/opt/claude"
+def test_options_pass_a_configured_binary_through_the_launcher(tmp_path):
+    binary = _fake_cli(tmp_path)
+    o = ClaudeCodeEngine(ClaudeCodeSpec(binary=str(binary))).options(_turn(tmp_path), sdk, "p")
+    assert o.env["DAEDALUS_CC_REAL"] == str(binary)
+    assert o.cli_path != str(binary)
+
+
+def test_a_binary_that_does_not_exist_is_left_for_the_sdk_to_report(tmp_path):
+    o = ClaudeCodeEngine(ClaudeCodeSpec(binary="/opt/no-such-claude")).options(
+        _turn(tmp_path), sdk, "p")
+    assert o.cli_path == "/opt/no-such-claude"
+    assert "DAEDALUS_CC_REAL" not in o.env
+
+
+def _sdk_without_a_cli(tmp_path, monkeypatch):
+    """The real SDK's names, but its package dir holds no _bundled/claude, and nothing
+    called claude is on PATH."""
+    import types
+    fake = types.ModuleType("claude_agent_sdk")
+    fake.__dict__.update({k: v for k, v in vars(sdk).items() if not k.startswith("__")})
+    fake.__file__ = str(tmp_path / "fake_sdk" / "__init__.py")
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    return fake
+
+
+async def test_with_no_cli_and_no_binary_the_turn_fails_closed(tmp_path, monkeypatch):
+    """Without a cli_path the SDK would find ~/.local/bin/claude itself and run it
+    with daedalus's whole environment (issue 353)."""
+    fake = _sdk_without_a_cli(tmp_path, monkeypatch)
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", fake)
+    ran = []
+
+    async def query(*, prompt, options):
+        ran.append(options)
+        yield  # pragma: no cover
+
+    task = await ClaudeCodeEngine(ClaudeCodeSpec(), query=query).run(_turn(tmp_path))
+    assert task.state is TaskState.FAILED and task.reason_code is ReasonCode.ESCALATION
+    assert "no Claude Code CLI found" in task.agent_text()
+    assert "engine.claude_code.binary" in task.agent_text()
+    assert ran == []
+
+
+def test_the_launcher_is_made_once_per_process_not_once_per_engine(tmp_path):
+    a = ClaudeCodeEngine(ClaudeCodeSpec(binary=str(_fake_cli(tmp_path))))
+    b = ClaudeCodeEngine(ClaudeCodeSpec(binary=str(_fake_cli(tmp_path))))
+    assert a.options(_turn(tmp_path), sdk, "p").cli_path == b.options(
+        _turn(tmp_path), sdk, "p").cli_path
+
+
+def test_the_launcher_ignores_pythonpath_and_startup_hooks(tmp_path, monkeypatch):
+    """-I, not -P: a sitecustomize on daedalus's PYTHONPATH must not run in the launcher."""
+    hook = tmp_path / "hook"
+    hook.mkdir()
+    marker = tmp_path / "ran"
+    (hook / "sitecustomize.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+    monkeypatch.setenv("PYTHONPATH", str(hook))
+    spec = ClaudeCodeSpec(binary=str(_fake_cli(tmp_path)))
+    _launched(tmp_path, monkeypatch, spec, {})
+    assert not marker.exists()
 
 
 def test_options_pass_the_pinned_model_and_config_dir(tmp_path):
