@@ -33,8 +33,8 @@ Issue and pull request numbers all refer to this repository, written in full.
   writes stored all print a line. The learnings and guardrails gate decisions print too, so
   all five operator lanes show which `sub` reached them. An event with no line of its own
   prints `[event] <type>` and its numbers instead of nothing. The stop message for a model
-  stuck repeating a call now says to rephrase the ask rather than offering to raise the limit,
-  which would only let it loop longer (issues 101 and 284).
+  stuck repeating a call now ends "Try rephrasing the ask." (issues 101 and
+  284).
 
 ## [0.16.1] — 2026-12-19
 
