@@ -45,7 +45,9 @@ right.
   which is not the same as counting `def test_` (#48). A memory-path change can look
   tested when nothing ran it. Install a sibling checkout (`pip install -e ../techne`)
   before trusting a green run on that path, and run `pytest -rs` to see what the summary
-  line hides. `tests/test_skip_counts_are_honest.py` keeps those numbers true; it does
+  line hides. techne has a flat layout, so a source checkout loads from
+  `PYTHONPATH=src:../techne`; `../techne/src` loads nothing and the techne tests skip.
+  `tests/test_skip_counts_are_honest.py` keeps those numbers true; it does
   not make the tests run.
 
   A separate `techne` CI job installs tenish-techne from the tenish index (the
