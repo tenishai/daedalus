@@ -77,8 +77,10 @@ same bundle must run either way. A model tier can also name the engine (below).
   Claude Code gets only the basics (PATH, HOME, user and shell, locale, TZ, temp dir,
   terminal, proxies, CA bundles), its login variables (`CLAUDE_CODE_OAUTH_TOKEN`,
   `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CONFIG_DIR`) and
-  the variables `engine.claude_code.env` names, such as `GH_TOKEN`, so daedalus's own
-  secrets stay out of its commands. Needs the `claude-code` extra.
+  the variables `engine.claude_code.env` names, such as `GH_TOKEN`, plus
+  `DAEDALUS_ENGINE_CHILD` and the SDK's own variables (`CLAUDE_AGENT_SDK_*` and the few it
+  sets itself), so daedalus's own secrets stay out of its commands. With no Claude Code CLI to
+  run and no `engine.claude_code.binary`, the turn fails rather than start one unwrapped. Needs the `claude-code` extra.
 - **`pi`**: pi (the `pi` coding agent, a Node CLI: `npm install -g
   @earendil-works/pi-coding-agent`, Node 22.19 or later) is the agent, in RPC mode. A gate
   extension daedalus ships holds every tool call until daedalus answers, so nothing pi

@@ -37,7 +37,10 @@ Settings passed explicitly, and why:
   names in engine.claude_code.env, when set, plus DAEDALUS_ENGINE_CHILD=1 (hook recursion
   guard, architect 343f85aad7317a68) and CLAUDE_CONFIG_DIR from config_dir. The SDK merges
   options.env into os.environ and can't remove a variable, so cli_path points at a launcher
-  (engines/cc_launch.py) that execs the real CLI with only those names. Everything Claude
+  (engines/cc_launch.py) that execs the real CLI with only those names plus the SDK's own
+  variables (cc_launch.SDK_ENV and CLAUDE_AGENT_SDK_*). With no CLI to run and no `binary`
+  set, the turn fails (options() raises) rather than let the SDK find one itself and run it
+  unwrapped. Everything Claude
   Code gets, its commands get too. The allowlist keeps daedalus's own secrets (a Slack
   token, a provider key, an A2A secret) out; it is not a boundary, because Claude Code runs
   as daedalus's user and can read /proc/<daedalus pid>/environ (see tools/exec.py).
@@ -103,6 +106,9 @@ def _split(messages: list[dict]) -> tuple[str, str]:
     return system, "\n".join(lines)
 
 
+_LAUNCHER: str | None = None  # the launcher script, made once per process (see _launcher)
+
+
 class ClaudeCodeEngine:
     """Runs a turn as one Claude Code session through the Agent SDK."""
 
@@ -111,7 +117,6 @@ class ClaudeCodeEngine:
     def __init__(self, spec: ClaudeCodeSpec, *, query=None):
         self.spec = spec
         self._query = query  # tests pass a fake; None = claude_agent_sdk.query
-        self._launcher_path: str | None = None
 
     def _real_cli(self, sdk) -> str | None:
         """The absolute path of the CLI the SDK would run, as the SDK finds it: the
@@ -124,19 +129,22 @@ class ClaudeCodeEngine:
         return shutil.which("claude")
 
     def _launcher(self) -> str:
-        """A shell script that runs cc_launch.py, made once per process: cli_path must
-        be one executable. Python runs with -P so the working folder isn't on sys.path."""
-        if self._launcher_path is None:
+        """A shell script that runs cc_launch.py: cli_path must be one executable. Made
+        once per process (module level: Agent builds an engine per turn, and the script's
+        contents don't depend on the spec). Python runs with -I, so neither the working
+        folder nor PYTHONPATH/PYTHONSTARTUP from daedalus's environment is honoured."""
+        global _LAUNCHER
+        if _LAUNCHER is None or not Path(_LAUNCHER).is_file():
             directory = Path(tempfile.mkdtemp(prefix="daedalus-cc-"))
             atexit.register(shutil.rmtree, directory, ignore_errors=True)
             script = directory / "claude"
             script.write_text(
                 "#!/bin/sh\nexec "
-                f"{shlex.quote(sys.executable)} -P {shlex.quote(cc_launch.__file__)} \"$@\"\n"
+                f"{shlex.quote(sys.executable)} -I {shlex.quote(cc_launch.__file__)} \"$@\"\n"
             )
             script.chmod(stat.S_IRWXU)
-            self._launcher_path = str(script)
-        return self._launcher_path
+            _LAUNCHER = str(script)
+        return _LAUNCHER
 
     def _our_tools(
         self, turn: EngineTurn, sdk, ending: _Ending | None = None
@@ -250,6 +258,11 @@ class ClaudeCodeEngine:
             kwargs["cli_path"] = self._launcher()
         elif self.spec.binary:  # nothing to run: the SDK reports it as not found
             kwargs["cli_path"] = self.spec.binary
+        else:  # no cli_path would let the SDK find a CLI itself and run it unwrapped
+            raise ValueError(
+                "no Claude Code CLI found; install claude-agent-sdk with its bundled CLI "
+                "or set engine.claude_code.binary"
+            )
         if self.spec.model:
             kwargs["model"] = self.spec.model
         if turn.approve is None:

@@ -6,8 +6,8 @@ cli_path at a one-line shell script that runs this file, and this file execs the
 with only the variables on the allowlist. The SDK's merge still happens; its result goes
 into this process, which throws most of it away.
 
-Standard library only, and run by path (`python -P cc_launch.py`), so nothing of
-daedalus's or the working folder's can be imported before the environment is trimmed.
+Standard library only, and run by path (`python -I cc_launch.py`), so nothing of
+daedalus's, the working folder's or PYTHONPATH's can be imported before the environment is trimmed.
 
 The engine passes two variables in options.env: DAEDALUS_CC_REAL (the real CLI's absolute
 path) and DAEDALUS_CC_ENV (the names to keep, space separated). Both are dropped here.

@@ -168,6 +168,54 @@ def test_a_binary_that_does_not_exist_is_left_for_the_sdk_to_report(tmp_path):
     assert "DAEDALUS_CC_REAL" not in o.env
 
 
+def _sdk_without_a_cli(tmp_path, monkeypatch):
+    """The real SDK's names, but its package dir holds no _bundled/claude, and nothing
+    called claude is on PATH."""
+    import types
+    fake = types.ModuleType("claude_agent_sdk")
+    fake.__dict__.update({k: v for k, v in vars(sdk).items() if not k.startswith("__")})
+    fake.__file__ = str(tmp_path / "fake_sdk" / "__init__.py")
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    return fake
+
+
+async def test_with_no_cli_and_no_binary_the_turn_fails_closed(tmp_path, monkeypatch):
+    """Without a cli_path the SDK would find ~/.local/bin/claude itself and run it
+    with daedalus's whole environment (issue 353)."""
+    fake = _sdk_without_a_cli(tmp_path, monkeypatch)
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", fake)
+    ran = []
+
+    async def query(*, prompt, options):
+        ran.append(options)
+        yield  # pragma: no cover
+
+    task = await ClaudeCodeEngine(ClaudeCodeSpec(), query=query).run(_turn(tmp_path))
+    assert task.state is TaskState.FAILED and task.reason_code is ReasonCode.ESCALATION
+    assert "no Claude Code CLI found" in task.agent_text()
+    assert "engine.claude_code.binary" in task.agent_text()
+    assert ran == []
+
+
+def test_the_launcher_is_made_once_per_process_not_once_per_engine(tmp_path):
+    a = ClaudeCodeEngine(ClaudeCodeSpec(binary=str(_fake_cli(tmp_path))))
+    b = ClaudeCodeEngine(ClaudeCodeSpec(binary=str(_fake_cli(tmp_path))))
+    assert a.options(_turn(tmp_path), sdk, "p").cli_path == b.options(
+        _turn(tmp_path), sdk, "p").cli_path
+
+
+def test_the_launcher_ignores_pythonpath_and_startup_hooks(tmp_path, monkeypatch):
+    """-I, not -P: a sitecustomize on daedalus's PYTHONPATH must not run in the launcher."""
+    hook = tmp_path / "hook"
+    hook.mkdir()
+    marker = tmp_path / "ran"
+    (hook / "sitecustomize.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+    monkeypatch.setenv("PYTHONPATH", str(hook))
+    spec = ClaudeCodeSpec(binary=str(_fake_cli(tmp_path)))
+    _launched(tmp_path, monkeypatch, spec, {})
+    assert not marker.exists()
+
+
 def test_options_pass_the_pinned_model_and_config_dir(tmp_path):
     spec = ClaudeCodeSpec(model="claude-opus-5-5", config_dir="/cfg/prudence")
     o = ClaudeCodeEngine(spec).options(_turn(tmp_path), sdk, "p")
