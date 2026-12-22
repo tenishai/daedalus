@@ -42,6 +42,12 @@ Issue and pull request numbers all refer to this repository, written in full.
   events carry no task context id (issue 42).
 ### Changed
 
+- **`exec.run` tells a model what to send when it passes a string.** The error for a `command`
+  that is a string still refuses it (no pipes, redirects or globs), but now shows the argv list
+  it would have meant, `["python", "-m", "pytest", "-q"]`, or the list itself when the string
+  was a JSON-encoded list. A string that uses shell syntax, or cannot be split, says so instead
+  of offering an argv. Strings are not accepted, JSON-encoded or not (issue 122).
+
 - **The `## Clock` instruction no longer tells the model to read every relative date
   from the list** (issue 186). It said to read the date "from the list instead of
   counting", but the past-week list covers seven days, so a date such as "two weeks ago"
