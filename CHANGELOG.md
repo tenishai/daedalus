@@ -6,6 +6,11 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-22
+
+Adds `model.cache`, puts the part of the system prompt that stays the same first, and sends
+three prompt-cache markers on a request. No bundle or config change is needed.
+
 ### Added
 
 - **`model.cache`: whether a request carries prompt-cache markers** (`auto`, `on` or `off`;
