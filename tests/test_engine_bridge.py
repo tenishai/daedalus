@@ -150,6 +150,46 @@ async def test_approve_denies_when_nobody_can_approve(tmp_path):
     assert decision["behavior"] == "deny" and "nobody can approve" in decision["message"]
 
 
+@pytest.mark.parametrize("approver", ["gate", "nobody"])
+async def test_a_refused_approval_is_traced_so_the_run_record_reads_blocked(tmp_path, approver):
+    """Issue 274: a denial emits permission_denied, as the Claude Code engine does."""
+    from daedalus.run_record import RunRecorder
+
+    async def gate(name, arguments):
+        return f"blocked: {name} denied"
+
+    recorder = RunRecorder("pi", "m")
+    events = []
+
+    def emit(kind, **fields):
+        events.append((kind, fields))
+        recorder.observe({"type": kind, **fields})
+
+    turn = _turn(tmp_path, approve=gate if approver == "gate" else None)
+    turn.emit = emit
+    emit("tool_call", name="Bash", arguments={"command": "rm -rf /"})
+    async with ToolBridge(turn) as bridge:
+        async with _client(bridge) as session:
+            result = await session.call_tool(
+                "approve", {"tool_name": "Bash", "input": {"command": "rm -rf /"}}
+            )
+    assert json.loads(_text(result))["behavior"] == "deny"
+    assert ("permission_denied", {"name": "Bash"}) in events
+    assert [c.outcome for c in recorder.record().tool_calls] == ["blocked"]
+
+
+async def test_an_allowed_approval_is_not_traced_as_a_denial(tmp_path):
+    events = []
+
+    async def allow(name, arguments):
+        return None
+
+    async with ToolBridge(_turn(tmp_path, approve=allow, events=events)) as bridge:
+        async with _client(bridge) as session:
+            await session.call_tool("approve", {"tool_name": "Bash", "input": {}})
+    assert not [e for e in events if e[0] == "permission_denied"]
+
+
 async def test_mcp_config_points_claude_at_the_bridge_with_the_token(tmp_path):
     async with ToolBridge(_turn(tmp_path)) as bridge:
         server = bridge.mcp_config()["mcpServers"][bridge.server_name]

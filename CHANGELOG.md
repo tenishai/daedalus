@@ -55,6 +55,11 @@ Issue and pull request numbers all refer to this repository, written in full.
   runs the bundled CLI with `--version` instead of only importing `claude_agent_sdk`, so a
   wheel without a CLI fails the build, not the first task.
 
+- **A tool the MCP bridge refuses now shows as blocked in the run record.** The bridge's
+  `approve` tool denied a call without tracing it, unlike the Claude Code engine, so the
+  post_draft run record read the call as error or unknown (issue 274). It now emits
+  `permission_denied` on every denial.
+
 - **`daedalus run -v` shows the events it used to drop.** A failed wrap-up (with its error, now
   kept to 500 characters), the context limit, a repeated-call stop, a task timeout, a refused or
   failing tool provider, journal and learnings errors, and what teach, knowledge and tool
