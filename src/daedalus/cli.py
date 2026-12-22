@@ -177,6 +177,19 @@ _EVENT_LINES = {
         f"[knowledge] deleted {e.get('entries')} entr(ies) from {e.get('source')}"
     ),
     "tool_stored": lambda e: f"[tool] stored {e.get('filename')}",
+    # Tools opened on demand (tools.defer_over): service names and counts, no text.
+    "tools_deferred": lambda e: (
+        "[tools] opened on demand: "
+        + ", ".join(f"{name} ({count})" for name, count in (e.get("services") or {}).items())
+        + (f"; open: {', '.join(e['open'])}" if e.get("open") else "")
+    ),
+    "tools_opened": lambda e: (
+        f"[tools] opened {', '.join(e.get('services') or [])} (by {e.get('by')})"
+    ),
+    "tools_routed": lambda e: (
+        f"[tools] router: {e.get('outcome')}"
+        + (f", picked {', '.join(e['picks'])}" if e.get("picks") else "")
+    ),
 }
 
 #: Events -v deliberately leaves out: `usage` is per model call (the task's total is

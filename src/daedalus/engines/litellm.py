@@ -19,6 +19,7 @@ from daedalus.llm import messages_marked, prefix_facts, tools_marked
 from daedalus.protocols import LLM, ToolCall
 from daedalus.task import ReasonCode, Task, TaskState
 from daedalus.tools.ask import ASK_TOOL, BLANK_QUESTION, question_of
+from daedalus.tools.open import OPEN_TOOL
 
 
 def _munge(name: str) -> str:
@@ -393,18 +394,34 @@ class LiteLLMEngine:
     async def run(self, turn: EngineTurn) -> Task:
         task, messages, allowed = turn.task, turn.messages, turn.tools
         spec, emit = turn.spec, turn.emit
+        # Tools opened on demand (tools.defer_over, daedalus/tools/open.py): the
+        # definitions in `held` wait until their service is open, and the built-in
+        # tools.open is sent with the rest. None, the usual case, holds nothing back.
+        # A provider's own tool of that name is held too, so the name is sent once.
+        deferral = turn.deferral
+        held = deferral.names() | {OPEN_TOOL} if deferral is not None else frozenset()
         # By name, whatever order the providers listed them in: the tool definitions
         # open the part of a request a provider's prompt cache can reuse, and a
         # listing that comes back in another order would otherwise read as a new one.
         llm_tools = [
-            _to_openai(tool) for tool in sorted(allowed, key=lambda tool: tool["name"])
+            _to_openai(tool)
+            for tool in sorted(allowed, key=lambda tool: tool["name"])
+            if tool["name"] not in held
         ] or None
+        if deferral is not None:
+            # Last of the definitions every call sends, so the cache marker
+            # (tools_marked) is on it and covers them. An open service's definitions
+            # go after it, so opening one leaves everything up to the marker as it was.
+            llm_tools = [*(llm_tools or []), _to_openai(deferral.spec())]
         caching = self._caching()
         sent_tools = tools_marked(llm_tools) if caching else llm_tools
         stable_chars = turn.stable_chars
-        by_munged = {_munge(tool["name"]): tool["name"] for tool in allowed}
+        # Every tool the model may call: with a deferral that is more than it was
+        # sent, and a call to one whose service is not open still resolves and runs.
+        known = allowed if deferral is None else [*allowed, deferral.spec()]
+        by_munged = {_munge(tool["name"]): tool["name"] for tool in known}
         by_bare: dict[str, list[str]] = {}
-        for tool in allowed:
+        for tool in known:
             by_bare.setdefault(tool["name"].rsplit(".", 1)[-1], []).append(tool["name"])
 
         def resolve(name: str) -> str | None:
@@ -420,7 +437,7 @@ class LiteLLMEngine:
         retry_malformed = spec.tools.retry_malformed
         offered = {
             _munge(tool["name"]): set((tool.get("parameters") or {}).get("required") or ())
-            for tool in allowed
+            for tool in known
         }
 
         async def ask(sent: list[dict]):
@@ -428,7 +445,14 @@ class LiteLLMEngine:
             salvage. Returns (response, tool calls, cut by max_tokens)."""
             # Markers go on a copy: `sent` is the list the loop keeps and checkpoints.
             request = messages_marked(sent, stable_chars=stable_chars) if caching else sent
-            response = await self.llm.complete(request, tools=sent_tools)
+            # The services open now, in their fixed order: one opened in the step
+            # before has its definitions in this call. None without a deferral.
+            opened = (
+                [_to_openai(tool) for tool in deferral.opened()] if deferral is not None else None
+            )
+            response = await self.llm.complete(
+                request, tools=[*sent_tools, *opened] if opened else sent_tools
+            )
             # One event per model call, budget or not (#268): the run record and
             # log-summed token totals both read it. The hash and sizes say what the
             # cacheable opening of this request was, so a call that read nothing
@@ -437,7 +461,7 @@ class LiteLLMEngine:
                 "usage",
                 model=getattr(self.llm, "model", None),
                 **response.usage_fields(),
-                **prefix_facts(sent, llm_tools, stable_chars=stable_chars),
+                **prefix_facts(sent, llm_tools, stable_chars=stable_chars, opened=opened),
             )
             truncated = response.finish_reason == "length"
             if truncated:
@@ -645,7 +669,20 @@ class LiteLLMEngine:
                     result = _REPEAT_REFUSAL.format(count=n)
                 elif exhausted == "time":
                     result = _CUT_OFF  # an earlier call in this step ran out the clock
+                elif deferral is not None and name == OPEN_TOOL:
+                    # The engine's own tool, like ask.person: it runs nothing and
+                    # passes no gate. What it opened is sent with the next model call.
+                    result, fresh = deferral.call(call.arguments)
+                    if fresh:
+                        emit("tools_opened", services=fresh, by="model")
                 else:
+                    if deferral is not None:
+                        # A call to a tool whose service is not open (the model knew
+                        # its name from the conversation or a skill): open it and run
+                        # the call. Agent._call_tool decides whether it may run.
+                        service = deferral.use(name)
+                        if service is not None:
+                            emit("tools_opened", services=[service], by="call")
                     try:
                         async with asyncio.timeout_at(land_at) as landing:
                             result = await turn.call_tool(name, call.arguments)

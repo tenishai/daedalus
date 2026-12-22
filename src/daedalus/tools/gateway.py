@@ -107,6 +107,10 @@ class GatewayError(RuntimeError):
 
 
 class GatewayToolProvider:
+    # A gateway can list many servers' tools: their definitions may wait for
+    # tools.open (tools.defer_over, daedalus/tools/open.py).
+    deferrable = True
+
     def __init__(
         self, url: str, token_file: str | None = None, token_env: str | None = None, client=None
     ):

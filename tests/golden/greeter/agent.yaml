@@ -22,6 +22,11 @@ tools:
   compact:                # stub old tool results once a prompt reaches at_tokens
     at_tokens: 40000      # (litellm engine; absent = never)
     keep_recent: 4
+  defer_over: 10          # past ten tools from a gateway or MCP servers, a service's
+  services:               # definitions are sent once the model opens it (absent = never)
+    metrics: Dashboards, monitors and time series.   # one line per service, by the
+    tracker: Issues, their comments and their status.  # prefix its tools carry
+  router_timeout: 3       # seconds model.helper may take to pick services (0 = no router)
 
 memory:
   personal: none

@@ -148,6 +148,12 @@ class ToolProvider(Protocol):
     Only such providers stay offered while the agent answers another agent's
     task (tenishai/kobo#310); the default is credentialed, so a new provider is
     withheld there until it opts in.
+
+    `deferrable = True`, read the same way, says the provider's tools belong to
+    services named by the prefix of their names (`metrics.query`), and that their
+    definitions may be left out of a request until the model opens the service
+    (`tools.defer_over`, daedalus/tools/open.py). The default is not: a provider's
+    tools are sent on every call unless it says so.
     """
 
     async def tools(self) -> list[dict]: ...

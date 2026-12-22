@@ -182,6 +182,18 @@ class ModelSpec(_WarnExtra):
         "sends them when the model id names a Claude model, on always sends them, off "
         "never does.",
     )
+    # A second model for the short questions the runtime asks beside a task: which
+    # services the newest message needs (tools.defer_over) and what a conversation
+    # leaves in memory (memory.filter, unless memory.filter_model names its own). A
+    # model id as litellm takes one, on the same endpoint and key as `id`; not a tier
+    # word. Asked with thinking off. Absent = no router, and the filter asks `id`.
+    helper: str | None = Field(
+        default=None,
+        description="A model id, on the same endpoint and key as `id`, for the short "
+        "questions asked beside a task: which services to open (tools.defer_over, "
+        "litellm engine only) and the memory filter (after memory.filter_model). Not "
+        "a tier word.",
+    )
     budget: BudgetSpec = Field(default_factory=BudgetSpec)
     # Sampling for every call, then the entry for the bundle's explicit thinking mode
     # on top, field by field (after pi's resolveSamplingParams). None, the default,
@@ -229,6 +241,9 @@ class ModelSpec(_WarnExtra):
             self.id = None
         if self.id is None:
             raise ValueError("model needs an id: a model id, or a tier (fast, balanced or best)")
+        # `helper: "${HELPER_MODEL:-}"` with the variable unset is no helper.
+        if self.helper is not None and not self.helper.strip():
+            self.helper = None
         return self
 
 
@@ -603,6 +618,57 @@ class ToolsSpec(_WarnExtra):
         ),
     )
 
+    # Tools opened on demand (litellm engine only). When the providers that say
+    # `deferrable` (a tool gateway, stdio MCP servers) list more than this many tools
+    # between them, the model is sent the agent's own tools and one `tools.open`
+    # call, and a service's tool definitions only once it is opened. None (the
+    # default) = every definition on every call, as before. What the agent may call
+    # is the same either way: tools.allow, the gates and tools.bind are applied to
+    # the whole listing first.
+    defer_over: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Send a service's tool definitions only once it is opened, when the tool "
+            "gateway and MCP servers list more than this many tools. The model gets "
+            "`tools.open` and a list of the services instead. null = off (litellm "
+            "engine only)."
+        ),
+    )
+    # What each service is for, by the server prefix its tools carry (`metrics` for
+    # `metrics.query`): one line, written by whoever builds the bundle. The model
+    # reads it to decide what to open, and so does the router.
+    services: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "One line per service saying what it is for, keyed by the server prefix of "
+            "its tools. Read by the model and the router when tools.defer_over is set."
+        ),
+    )
+    # Seconds the router may take: model.helper is asked which services the newest
+    # message needs while memory is read, and those are open before the first model
+    # call. Past this the task goes on with nothing opened. 0 = no router.
+    router_timeout: float = Field(
+        default=3.0,
+        ge=0,
+        description=(
+            "Seconds model.helper may take to say which services a message needs "
+            "before the task goes on without its answer. 0 = no router."
+        ),
+    )
+
+    @field_validator("services", mode="before")
+    @classmethod
+    def _one_line_each(cls, value):
+        # The lines go into the system prompt as a list: a line break in one would
+        # read as the next entry. A service named with no line is a name alone.
+        if not isinstance(value, dict):
+            return value
+        return {
+            name: " ".join(line.split()) if isinstance(line, str) else line or ""
+            for name, line in value.items()
+        }
+
     @model_validator(mode="after")
     def _compact_below_the_context_limit(self):
         # A threshold at or past the hard stop would never fire: the loop stops first.
@@ -674,8 +740,9 @@ class MemorySpec(_WarnExtra):
     # matches. An empty list names nobody.
     trusted: list[str] | None = None
     # The model the filter asks, as a litellm model id on the same endpoint and
-    # key as `model`. Absent (the default) = the agent's own model. The answer
-    # is a short list, so a smaller model of the same family is usually enough.
+    # key as `model`. Absent (the default) = `model.helper` when the bundle names
+    # one, else the agent's own model. The answer is a short list, so a smaller
+    # model of the same family is usually enough.
     filter_model: str | None = None
     # Run memory upkeep on a timer inside the runtime (#315): a conversation
     # nobody has added to for hours gets its closing pass, rows that say the

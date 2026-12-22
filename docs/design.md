@@ -78,6 +78,8 @@ model:
     budget_tokens: 4096                # added on top of max_tokens; floor 1024
   request_timeout: 120                 # seconds per model call (default 120)
   cache: auto                          # prompt-cache markers: auto | on | off (§2.3c)
+  # helper: anthropic/claude-haiku-4-5 # optional: a second model, on the same endpoint,
+                                        # for short questions beside a task (§2.3d)
   budget:
     per_task_tokens: 200000            # spend/remaining; exhaustion -> code 702
 
@@ -129,6 +131,13 @@ tools:
                                         # not run and the model is told to change
                                         # course, one more ends the loop (default 5;
                                         # null = off)
+  # defer_over: 10                      # optional: past ten tools from a gateway or MCP
+                                        # servers, a service's definitions are sent once
+                                        # the model opens it (§2.3d); unset = always sent
+  # services:                           # one line per service, by its tools' prefix
+  #   github: Pull requests and issues.
+  # router_timeout: 3                   # seconds model.helper may take to pick the
+                                        # services a message needs (default 3; 0 = off)
   allow:                                # namespaced allowlist (ceiling)
     - github.pr_view
     - files.read
@@ -365,6 +374,9 @@ The stable block:
    to call `skills.load(name)` before acting on one. It appears only when `tools.allow`
    admits `skills.load` (#63).
 
+For a task whose tools are opened on demand (§2.3d), `## Services` ends the stable block:
+one line per service the task could open. It is the same text whatever is open.
+
 After it:
 
 3. **`## What you always keep in mind`**, with `memory.weighted` (#315). Its rows move
@@ -443,8 +455,9 @@ What a bundle author needs to know about `claude-code`:
   sure it can't run.
 - **Not honoured:** checkpoints and resume, `tools.on_exhausted`, `tools.on_truncated`,
   `tools.context_tokens`, `tools.max_repeats`, `tools.retry_malformed`, `tools.compact`
-  (Claude Code compacts on its own), `model.thinking` (Claude Code chooses its own) and
-  `model.cache` (Claude Code places its own cache markers).
+  (Claude Code compacts on its own), `model.thinking` (Claude Code chooses its own),
+  `model.cache` (Claude Code places its own cache markers) and `tools.defer_over`
+  (Claude Code is handed every tool, §2.3d).
   `tools.max_steps`, when set, becomes Claude Code's turn limit. `task_timeout` ends the
   run with no partial answer.
 - **`model.sampling` and `model.sampling_by_thinking` are refused at load on a Claude
@@ -498,6 +511,64 @@ caused by what daedalus sent (the entry had expired, or the cause is past the
 runtime). A different hash says the opening changed, and the sizes say which part.
 Only the litellm engine has these events. Under claude-code and pi, daedalus does not
 see the requests the agent sends, so there is no opening for it to report.
+
+### 2.3d Tools opened on demand
+
+An agent behind a tool gateway can be allowed hundreds of tools, and a request carries
+every definition whether the task needs it or not. `tools.defer_over` sends a
+service's definitions only once the model asks for them. It is off unless the bundle
+sets it, and it is the litellm engine's: the claude-code and pi engines hand the agent
+they run every tool, as before.
+
+- **What waits.** A service is the server prefix a tool's name carries (`github` for
+  `github.pr_view`). Only tools from a provider that says so can wait: a tool gateway
+  (`tools.gateway`, `tools.liminal`) and stdio MCP servers (`tools.provider: mcp`). The
+  agent's own tools (the built-in groups, skills, memory, the sidecars) are always
+  sent. When those providers list more tools than `tools.defer_over` between them,
+  the task's tools are split; at that many or fewer, every definition is sent.
+- **What the model is sent.** The tools that do not wait, then one built-in,
+  `tools.open`, which takes `{"services": [...]}` and whose list of names is every
+  service of the task. The system prompt's stable block ends with `## Services`: each
+  service and the line the bundle gives it in `tools.services`, so the model can tell
+  what to open. The model calls `tools.open`, and the service's definitions are in the
+  tool list from its next step. They are sent after `tools.open`, by service name and
+  then tool name, whatever order they were opened in.
+- **How long a service stays open.** For the conversation, in the running process: the
+  next message of the same conversation starts with it open. A turn may open as many
+  as it needs; when the next turn starts, the four used most recently stay open. A
+  restart closes them all, and the model opens what it needs again.
+- **A call to a tool that is not open.** A model can know a tool's name from earlier
+  in the conversation or from a skill. The call opens the service and runs; the model
+  gets the tool's result.
+- **What the agent may call does not change.** `tools.allow`, the gates and
+  `tools.bind` are applied to the whole listing before it is split, so a tool the
+  agent may not call is in no service, and every call goes through the same checks
+  whether or not its service was open. `tools.open` runs nothing and needs no entry
+  in `tools.allow`.
+- **The prompt cache.** The cache marker on the tools sits on `tools.open`, so the
+  tools that are always sent, and the stable block with its list of services, are the
+  same bytes whatever is open. On a `usage` event `prefix_hash` and `tools_chars` then
+  cover the tools up to and including `tools.open`, and `opened_chars` is the size of
+  the open services' definitions. The call after a service is opened reads the
+  always-sent tools from the cache and pays for what follows them once.
+
+`model.helper` names a second model, on the same endpoint and key as `model.id`, for
+the short questions the runtime asks beside a task. With tools opened on demand it is
+the router. While the task reads its memory, the helper is shown the `tools.services`
+lines, the first 1,500 characters of the newest message and the exchange before it,
+and answers with a JSON list of at most three services. Those are open before the
+first model call, which saves the step in which the model would have opened them.
+The task waits for the answer for `tools.router_timeout` seconds from when it asked
+(default 3; 0 turns the router off). An answer that is late, fails or holds no list
+opens nothing, and the task goes on as it would with no router. Only service names
+are taken from the answer, and only names of services the task could open itself;
+none of its text goes into the prompt. The router needs `tools.defer_over`,
+`model.helper` and at least one line in `tools.services`. Its call is a `usage` event
+with `kind: router` and the helper's model id, apart from the task's own totals.
+
+The memory filter (`memory.filter`) asks `memory.filter_model` when the bundle names
+one, then `model.helper`, then `model.id`. A tier word is not a helper: the bundle
+fails to load.
 
 ### 2.4 Transports
 

@@ -966,6 +966,19 @@
           "description": "Prompt-cache markers on each request (litellm engine only): auto sends them when the model id names a Claude model, on always sends them, off never does.",
           "default": "auto"
         },
+        "helper": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A model id, on the same endpoint and key as `id`, for the short questions asked beside a task: which services to open (tools.defer_over, litellm engine only) and the memory filter (after memory.filter_model). Not a tier word.",
+          "title": "Helper"
+        },
         "budget": {
           "$ref": "#/$defs/BudgetSpec"
         },
@@ -1545,6 +1558,47 @@
           "default": null,
           "description": "Run tool calls written as <tool_call>/<tools> text. null = on only when model.api_base is set.",
           "title": "Salvage Text Calls"
+        },
+        "defer_over": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "default": null,
+          "description": "Send a service's tool definitions only once it is opened, when the tool gateway and MCP servers list more than this many tools. The model gets `tools.open` and a list of the services instead. null = off (litellm engine only).",
+          "title": "Defer Over"
+        },
+        "services": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "One line per service saying what it is for, keyed by the server prefix of its tools. Read by the model and the router when tools.defer_over is set.",
+          "title": "Services",
+          "type": "object"
+        },
+        "router_timeout": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Router Timeout",
+          "description": "Seconds model.helper may take to say which services a message needs before the task goes on without its answer. 0 = no router.",
+          "default": 3.0
         }
       },
       "title": "ToolsSpec",
