@@ -30,6 +30,10 @@ RECALL_KEY = "daedalus_recall"
 # and a store that records turns (#310), keep it with the conversation and hand
 # it back after a restart.
 FOLLOWED_KEY = "daedalus_followed"
+# Set on a task the clock made (clock/timer.py): {"booking": id, "source":
+# "schedule" | "later", "name": the schedule's name or None}. Such a task has
+# no person behind it; its one user message is marked as from the clock.
+CLOCK_KEY = "daedalus_clock"
 
 
 class TaskState(StrEnum):

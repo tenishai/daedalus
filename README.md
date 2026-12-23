@@ -101,6 +101,24 @@ prompt carries the current UTC time and weekday (§2.3a). A companion GUI is pla
 edit the same files. No code generation, ever: the bundle is the source of truth,
 diffable and PR-reviewable.
 
+An agent can also act on a clock. `clock.schedules` in agent.yaml names what it
+does and when, in cron's five fields, and where the reply goes:
+
+```yaml
+clock:
+  timezone: America/New_York
+  schedules:
+    - name: morning-sweep
+      cron: "30 8 * * mon-fri"
+      message: Sweep the clusters you cover and say what is off, or that nothing is.
+      reply_to: slack:C0123456789
+```
+
+With `tools.builtin.later: {}` (and `later.*` in `tools.allow`) the agent books its own
+follow-ups, "check back in ten minutes", and the clock runs them in the conversation they
+were booked in. The clock runs only while the agent serves; a one-shot `daedalus run -m`
+never starts it.
+
 ## How this was built
 
 tenishai is a small team of engineers who build with AI coding agents. Most of

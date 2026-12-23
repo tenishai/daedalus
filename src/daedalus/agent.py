@@ -77,9 +77,11 @@ from daedalus.protocols import (
 )
 from daedalus.run_record import RunRecorder, current_recorder
 from daedalus.task import (
+    CLOCK_KEY,
     FOLLOWED_KEY,
     RECALL_KEY,
     VERIFIED_SUB_KEY,
+    Message,
     ReasonCode,
     Task,
     TaskState,
@@ -522,6 +524,10 @@ class Agent:
         # Turns running now: the upkeep timer does not start a pass during one.
         self._turns_running = 0
         self._upkeep = self._upkeep_from_spec()
+        # The clock (clock/timer.py) and its store, before the tools: later.*
+        # books into the store. Both None when the bundle keeps no clock.
+        self._clock_store = None
+        self._clock = self._clock_from_spec()
         self.tools = tools if tools is not None else self._tools_from_spec()
         # Which services each conversation has open (tools.defer_over). In this
         # process only, and bounded: see daedalus/tools/open.py.
@@ -845,6 +851,21 @@ class Agent:
                 from daedalus.tools.builtin import FilesToolProvider as group
             elif key == "ask":
                 from daedalus.tools.ask import AskToolProvider as group
+            elif key == "later":
+                from daedalus.clock import cron
+                from daedalus.tools.later import LaterToolProvider
+
+                try:
+                    providers.append(
+                        LaterToolProvider(
+                            self._clock_store,
+                            zone=cron.zone(self.bundle.spec.clock.timezone),
+                            **config,
+                        )
+                    )
+                except (TypeError, ValueError) as exc:
+                    raise BundleError(f"tools.builtin.{key}: {exc}") from exc
+                continue
             elif key == "exec":
                 if self.bundle.spec.approvals.ceiling.exec is not True:
                     raise BundleError(
@@ -854,7 +875,7 @@ class Agent:
                 from daedalus.tools.exec import ExecToolProvider as group
             else:
                 raise BundleError(
-                    f"unknown builtin tool group {key!r} (available: files, exec, ask)"
+                    f"unknown builtin tool group {key!r} (available: files, exec, ask, later)"
                 )
             try:
                 if workspace.uses_token(config.get("roots")):
@@ -1459,6 +1480,92 @@ class Agent:
             emit=self._emit,
             busy=lambda: self._turns_running > 0,
         )
+
+    def _clock_from_spec(self):
+        """The clock (clock/timer.py), or None: the bundle names no schedule and
+        does not give the agent later.*. Its store is `clock.db` beside the
+        memory db, or under ~/.cache/daedalus/<name>/ without one. serve()
+        starts it; a one-shot run never does."""
+        spec = self.bundle.spec.clock
+        if not spec.schedules and "later" not in self.bundle.spec.tools.builtin:
+            return None
+        from daedalus.clock import Clock, ClockStore, Schedule, clock_path, cron
+
+        db_path = getattr(self.memory, "db_path", None)
+        path = (
+            clock_path(db_path)
+            if db_path
+            else Path.home() / ".cache" / "daedalus" / self.bundle.spec.name / "clock.db"
+        )
+        self._clock_store = ClockStore(path)
+        schedules = [
+            Schedule(s.name, cron.parse(s.cron), s.message, s.reply_to) for s in spec.schedules
+        ]
+        return Clock(
+            self._clock_store,
+            schedules,
+            run=self._run_booking,
+            zone=cron.zone(spec.timezone),
+            tick_seconds=spec.tick_seconds,
+            emit=self._emit,
+            busy=lambda: self._turns_running > 0,
+        )
+
+    async def _run_booking(self, booking) -> str:
+        """Run one of the clock's bookings as a task from the clock and deliver
+        the reply; returns where it went (the clock keeps it with the row)."""
+        from daedalus.clock import cron
+        from daedalus.clock.store import SCHEDULE
+
+        if booking.source == SCHEDULE:
+            label = f"your clock, running the schedule {booking.name}"
+        else:
+            booked = cron.describe(booking.created_at)
+            label = f"your clock, with the follow-up you booked at {booked}"
+        text = booking.message
+        if booking.carry:
+            text = f"{text}\n\nWhat you noted when you booked this: {booking.carry}"
+        task = Task(
+            context_id=booking.conversation or f"clock:{booking.name or booking.id}",
+            history=[Message(role="user", text=text, sender="clock", sender_label=label)],
+            metadata={
+                CLOCK_KEY: {
+                    "booking": booking.id,
+                    "source": booking.source,
+                    "name": booking.name,
+                }
+            },
+        )
+        done = await self.handle_task(task)
+        reply = done.agent_text().strip()
+        place = booking.reply_to
+        if place is None and (booking.conversation or "").startswith("slack:"):
+            place = booking.conversation
+        ended = "" if done.state == TaskState.COMPLETED else f"; the task ended {done.state}"
+        if place is None:
+            return f"reply recorded{ended}"
+        channel, _, thread = place.removeprefix("slack:").partition(":")
+        poster = self._slack_poster()
+        if poster is None:
+            raise RuntimeError(
+                f"the reply was to go to Slack ({place}) but the bundle has no slack "
+                "transport with a bot token"
+            )
+        if not reply:
+            reply = f"The task from the clock ended {done.state} with no reply."
+        await poster.post(channel, reply, thread_ts=thread or None)
+        where = f"posted in {channel}" + (f" thread {thread}" if thread else "")
+        return where + ended
+
+    def _slack_poster(self):
+        """The slack_actions provider when the bundle has one with a token."""
+        from daedalus.tools.slack_actions import SlackActionsToolProvider
+
+        candidates = [self.tools, *getattr(self.tools, "providers", [])]
+        for provider in candidates:
+            if isinstance(provider, SlackActionsToolProvider) and provider._token():
+                return provider
+        return None
 
     def _journal_conversation(self, task: Task) -> str | None:
         """Append the completed conversation to the journal the learnings
@@ -2511,7 +2618,7 @@ class Agent:
                 await closer()
             except Exception:  # teardown must never mask the real work
                 pass
-        for background in (self._upkeep, self._filter_lane):
+        for background in (self._clock, self._upkeep, self._filter_lane):
             if background is not None:
                 try:
                     await background.aclose()
@@ -2604,6 +2711,8 @@ class Agent:
         revision_task = self._start_revision_pass()
         if self._upkeep is not None:
             self._upkeep.start()
+        if self._clock is not None:
+            self._clock.start()
         try:
             await asyncio.gather(*(transport.serve(self) for transport in transports))
         finally:

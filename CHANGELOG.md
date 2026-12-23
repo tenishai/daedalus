@@ -6,6 +6,32 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+The agent keeps a clock: work that starts because it is time, not because someone wrote.
+No bundle or config change is needed; without `clock:` or `tools.builtin.later` nothing runs.
+
+### Added
+
+- **`clock.schedules`: things the agent does on a clock.** Each entry names a cron expression
+  (five fields, month and weekday names, `@daily` and friends; a bad field is refused at load
+  with its name), a message, and where the reply goes (`reply_to: slack:<channel id>` or
+  `slack:<channel id>:<thread ts>`; none means recorded only). `clock.timezone` (UTC) is the
+  zone the times are read in, `clock.tick_seconds` (60) how often the clock looks. The clock
+  runs only while the agent serves, never in `daedalus run -m`, and starts a booking only when
+  no person's turn is running. A schedule minute that passed while the agent was down is
+  reported, not run.
+- **`later.book`, `later.list`, `later.cancel`** (`tools.builtin.later: {}`, names in
+  `tools.allow`): the agent books itself a message for later, in minutes or at an ISO 8601
+  time, with a note to carry; the clock runs it as a new task in the same conversation, so a
+  Slack thread's follow-up answers in the thread. Never offered on a colleague's ask.
+- **One store, one run at a time.** Bookings live in `clock.db` beside the memory db (or under
+  `~/.cache/daedalus/<name>/` without a techne memory), survive a restart, are taken with one
+  statement that succeeds only while the row is pending, and come back after an hour if the
+  process that took them died. The tick itself calls no model.
+- **Events** `clock_run`, `clock_error` and `clock_missed`, printed by the CLI as
+  `[clock] sweep: ran in 4.2s, posted in C0DE`.
+- The task a clock run makes carries `metadata.daedalus_clock` (`task.CLOCK_KEY`) and one
+  user message marked as from the clock, `(From your clock, running the schedule <name>.)`.
+
 ## [0.19.1] — 2026-12-23
 
 One fix for tools opened on demand. No bundle or config change is needed, and a bundle
