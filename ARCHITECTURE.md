@@ -2,7 +2,7 @@
 card: repo-card:daedalus
 updated: 2026-12-22
 anchor: pyproject.toml sha=c26276340073622424ea6c5f81dd088dace44a0f
-anchor: src/daedalus/agent.py sha=4d7f084a0284257b75af61627649f4e8828e98a1
+anchor: src/daedalus/agent.py sha=bd788ac79a1a83798faa4cd64379e80b72d35254
 ---
 # daedalus — repo card
 
@@ -40,7 +40,7 @@ GOTCHAS:
 - `approvals.ceiling.write` and `.hosts` are parsed but read nowhere; don't describe them as controls. Only `ceiling.exec` is read, at load, where it gates the exec builtin (docs/design.md §3 says the same).
 - Escalation ends a task FAILED with 704 (design.md §3, since #203). The only code that sets TaskState.INPUT_REQUIRED, with reason 700, is an engine honouring a call to the reserved `ask.person` tool (tools/ask.py, #312); a continuation drops the last turn's reason via Task.resume_with.
 - The system prompt opens with a stable block (Agent._stable_system: persona, owners' rules, skills index) and everything that can differ between two tasks comes after it. Text added ahead of that boundary, or text in the block that differs per task, costs every agent its cached prefix; a `usage` event's `prefix_hash` changing between two tasks is how that shows.
-- With `tools.defer_over` the litellm engine sends fewer tool definitions than the agent may call. The split (Agent._deferral) comes after every permission step in Agent._run_engine_turn and only chooses what is sent; `EngineTurn.tools` and `allowed_names` still hold every allowed tool. The list of services is part of the stable block for such a task, so it must not name what is open.
+- With `tools.defer_over` the litellm engine sends fewer tool definitions than the agent may call. The split (Agent._deferral) comes after every permission step in Agent._run_engine_turn and only chooses what is sent; `EngineTurn.tools` and `allowed_names` still hold every allowed tool. The list of services is part of the stable block for such a task, so it must not name what is open. What a task starts with open is named once, at the end of the system prompt (`## Services open now`, agent.py _with_open_note), and never changed during the task.
 - Tools are built once per process, except builtin groups whose roots use `{workspace}` (#247): those resolve per task from metadata `daedalus_workspace` through a contextvar set in Agent._run_engine. Don't read `current_workspace` outside a task turn; it is None there.
 - docs/bundle.schema.json must be regenerated (`daedalus schema --out docs/bundle.schema.json`) with any AgentSpec change, or test_schema fails.
 RELATED DOCS: AGENTS.md (traps, build/test), docs/design.md (rationale; predates the code), docs/proposals/capability-seam.md (proposal, not behaviour), SECURITY.md.

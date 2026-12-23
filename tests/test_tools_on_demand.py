@@ -16,8 +16,9 @@ from types import SimpleNamespace
 import pytest
 
 import daedalus.agent as agent_module
-from daedalus.agent import Agent, _with_services_index
+from daedalus.agent import Agent, _with_open_note, _with_services_index
 from daedalus.bundle import AgentSpec, Bundle, BundleError
+from daedalus.checkpoints import SqliteCheckpoints
 from daedalus.task import Message, Task
 from daedalus.tools.compose import MultiToolProvider
 from daedalus.tools.open import (
@@ -432,6 +433,9 @@ async def test_a_service_stays_open_for_the_conversation_and_not_for_another(tmp
     assert [e["open"] for e in of(events, "tools_deferred")] == [[], ["tracker"], []]
     # The stable opening is the same whatever is open.
     assert len({e["prefix_hash"] for e in of(events, "usage")}) == 1
+    # The turn that starts with the service open is told so; no other one is.
+    assert system_text(again) == system_text(other) + open_now("`tracker` is open. Its")
+    assert [OPEN_NOW in system_text(call) for call in sent] == [False, False, True, False]
 
 
 async def test_the_fifth_service_closes_the_one_used_longest_ago_when_the_next_turn_starts(
@@ -494,6 +498,94 @@ def test_the_list_of_services_is_put_in_a_prompt_once():
     # A prompt from before the rules changed does not open with today's block.
     old = [{"role": "system", "content": "You were y."}]
     assert _with_services_index(old, stable, index) == old
+
+
+# --- a task that starts with services open is told which ---------------------------------
+
+OPEN_NOW = "## Services open now"
+
+#: From daedalus 0.19.0 (1043519), the release before the note: the bundle with `ON`,
+#: this question and this clock, a reply that opens tracker and metrics, one that calls
+#: `metrics__query`, then "done". The SHA-256 of the three requests (`body`) and the
+#: `prefix_hash` on their `usage` events.
+BODY_0_19_0 = "cb2e015378429ef471602c18a6535e3d56cf7b482c5e491ab39e861650c569f2"
+HASH_0_19_0 = "3b1ca0ed793d1c5f"
+
+
+def open_now(opening_words: str) -> str:
+    """The note for one service ("`x` is open. Its") or several ("`x` and `y` are
+    open. Their")."""
+    them = "it" if opening_words.endswith("Its") else "them"
+    return (
+        f"\n\n{OPEN_NOW}\n{opening_words} tools are in your tool list already. "
+        f"Do not open {them} again."
+    )
+
+
+async def test_a_task_that_starts_with_nothing_open_is_byte_for_byte_what_0_19_0_sent(
+    tmp_path, sent
+):
+    # The model opens two services itself: its own `tools.open` result tells it so,
+    # and the system prompt is not written again inside a task.
+    sent.script = [opening("tracker", "metrics"), _reply("", calls=["metrics__query"])]
+    agent = make_agent(tmp_path, tools=ON)
+
+    events = await run(agent)
+
+    assert len(sent) == 3
+    assert body(sent) == BODY_0_19_0
+    assert [e["prefix_hash"] for e in of(events, "usage")] == [HASH_0_19_0] * 3
+    assert OPEN_NOW not in json.dumps(list(sent))
+
+
+async def test_the_note_is_written_once_for_a_task_and_a_resumed_task_keeps_it(tmp_path, sent):
+    # Each reply spends 15 tokens: the budget ends the task after its second step.
+    sent.router = '["tracker"]'
+    sent.script = [opening("metrics"), _reply("", calls=["metrics__query"])]
+    agent = make_agent(
+        tmp_path,
+        tools=ROUTED,
+        model=WITH_HELPER + "  budget:\n    per_task_tokens: 25\n",
+        checkpoints=SqliteCheckpoints(tmp_path / "checkpoints.db"),
+    )
+    task = ask()
+
+    await run(agent, task)
+    assert len(sent) == 2
+    resumed = await agent.resume(task.id)
+
+    first, second, third = sent
+    assert resumed.agent_text() == "done"
+    # The router opened tracker and the model opened metrics: both are sent from the
+    # second step, and the note still says what the task started with.
+    assert names(second)[2:] == names(third)[2:] == [
+        "metrics__list_monitors", "metrics__query", "tracker__get_issue", "tracker__search",
+    ]
+    assert system_text(first).endswith(open_now("`tracker` is open. Its"))
+    assert first["messages"][0] == second["messages"][0] == third["messages"][0]
+    assert system_text(third).count(OPEN_NOW) == 1
+
+
+def test_the_note_names_the_open_services_in_the_fixed_order_and_is_put_in_a_prompt_once():
+    services = {name: [tool(f"{name}.read")] for name in ("a", "b", "c")}
+    lines = dict.fromkeys(services, "")
+
+    assert Deferral(services=services, lines=lines, open=[]).open_note() == ""
+    assert Deferral(services=services, lines=lines, open=["b"]).open_note() == open_now(
+        "`b` is open. Its"
+    )
+    assert Deferral(services=services, lines=lines, open=["c", "a"]).open_note() == open_now(
+        "`a` and `c` are open. Their"
+    )
+    three = Deferral(services=services, lines=lines, open=["c", "b", "a"]).open_note()
+    assert three == open_now("`a`, `b` and `c` are open. Their")
+
+    messages = [{"role": "system", "content": "You are x."}, {"role": "user", "content": "hi"}]
+    once = _with_open_note(messages, three)
+    assert once == [{"role": "system", "content": "You are x." + three}, messages[1]]
+    # A resumed task's checkpointed prompt already has the note it started with.
+    assert _with_open_note(once, open_now("`b` is open. Its")) == once
+    assert _with_open_note(messages, "") == messages
 
 
 # --- what the agent may call is decided before the split ---------------------------------
@@ -660,7 +752,7 @@ async def test_the_routers_picks_are_open_before_the_first_model_call(tmp_path, 
     plain = make_agent(tmp_path / "plain", tools=ON)
 
     events = await run(agent)
-    await run(plain)
+    plain_events = await run(plain)
 
     routed, unrouted = sent
     assert names(routed) == ["files__read", "tools__open", "tracker__get_issue", "tracker__search"]
@@ -672,11 +764,23 @@ async def test_the_routers_picks_are_open_before_the_first_model_call(tmp_path, 
     assert of(events, "tools_opened") == [
         {"type": "tools_opened", "services": ["tracker"], "by": "router"}
     ]
-    # Nothing the helper model wrote is in the request: the messages are the ones
-    # an agent with no router sends, and so is everything up to tools.open.
+    # Nothing the helper model wrote is in the request: everything up to tools.open
+    # and the stable block are what an agent with no router sends, and so are the
+    # messages, but for the note that names what is open, after the stable block.
     assert "ROUTER-WORDS" not in json.dumps(routed)
-    assert routed["messages"] == unrouted["messages"]
     assert routed["tools"][:2] == unrouted["tools"]
+    stable, volatile = routed["messages"][0]["content"]
+    plain_stable, plain_volatile = unrouted["messages"][0]["content"]
+    assert stable == plain_stable and stable["cache_control"] == MARK
+    assert volatile == {
+        "type": "text",
+        "text": plain_volatile["text"] + open_now("`tracker` is open. Its"),
+    }
+    assert routed["messages"][1:] == unrouted["messages"][1:]
+    usage, = [e for e in of(events, "usage") if not e.get("kind")]
+    plain_usage, = of(plain_events, "usage")
+    assert usage["prefix_hash"] == plain_usage["prefix_hash"]
+    assert usage["stable_chars"] == plain_usage["stable_chars"]
 
 
 async def test_the_router_is_asked_with_the_service_lines_the_message_and_the_exchange_before(

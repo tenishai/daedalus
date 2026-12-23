@@ -6,6 +6,21 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A task that starts with services open is told which.** With tools opened on demand,
+  a service the router opened before the first model call, or one still open from an
+  earlier turn of the conversation, had its tools in the tool list while `## Services`
+  still said tools wait until a service is opened. On a deployed agent the model's first
+  step was then a `tools.open` call for the service that was already open, which sent the
+  whole request once more for nothing. Such a task now ends its system prompt with
+  `## Services open now`: the open services by name, that their tools are in the tool
+  list already, and not to open them again. The note is written once, before the first
+  model call, after the stable block, so `## Services`, the `tools.open` definition and
+  `prefix_hash` are what they were, and a task that starts with nothing open sends what
+  0.19.0 sent. A service the model opens during a task is not added to the note; the
+  `tools.open` result already says so.
+
 ## [0.19.0] — 2026-12-22
 
 Adds tools opened on demand and a helper model. Both are off unless a bundle sets them, and
