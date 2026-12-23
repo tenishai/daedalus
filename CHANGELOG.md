@@ -6,6 +6,11 @@ Issue and pull request numbers all refer to this repository, written in full.
 
 ## [Unreleased]
 
+## [0.19.1] — 2026-12-23
+
+One fix for tools opened on demand. No bundle or config change is needed, and a bundle
+without `tools.defer_over` sends what 0.19.0 sent.
+
 ### Fixed
 
 - **A task that starts with services open is told which.** With tools opened on demand,
