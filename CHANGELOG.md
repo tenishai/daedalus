@@ -18,7 +18,9 @@ No bundle or config change is needed; without `clock:` or `tools.builtin.later` 
   zone the times are read in, `clock.tick_seconds` (60) how often the clock looks. The clock
   runs only while the agent serves, never in `daedalus run -m`, and starts a booking only when
   no person's turn is running. A schedule minute that passed while the agent was down is
-  reported, not run.
+  reported, not run, as cron does; `if_missed: run_once` on a schedule runs the newest
+  missed minute late, once, however many were missed. Either way an outage never makes two
+  runs back to back, and a restart inside a due minute still runs that minute.
 - **`later.book`, `later.list`, `later.cancel`** (`tools.builtin.later: {}`, names in
   `tools.allow`): the agent books itself a message for later, in minutes or at an ISO 8601
   time, with a note to carry; the clock runs it as a new task in the same conversation, so a

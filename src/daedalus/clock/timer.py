@@ -46,6 +46,8 @@ class Schedule:
     cron: cron.Cron
     message: str
     reply_to: str | None
+    #: skip (the default, cron's answer) or run_once: see bundle.ScheduleSpec.
+    if_missed: str = "skip"
 
 
 class Clock:
@@ -139,14 +141,27 @@ class Clock:
                 continue
             if due > now:
                 continue
-            if now - due > self.late_seconds:
-                log.warning(
-                    "clock: schedule %s was due at %s and the agent was not running",
-                    schedule.name,
-                    cron.describe(due, self.zone),
-                )
-                self.emit("clock_missed", name=schedule.name, due=due)
+            # Walk the minutes the schedule named from the one we were waiting
+            # for up to now. Only the newest is a candidate to run, and only
+            # when it is fresh; every older one passed while the agent was not
+            # running and is reported, not run. An hourly schedule that missed
+            # one firing in an outage gets one run at its next minute, never
+            # two in a row (one late run when it says if_missed: run_once), and
+            # the next minute is found from the schedule's own
+            # minutes rather than from now, so a restart inside a due minute does
+            # not swallow that minute.
+            missed: list[float] = []
+            while True:
+                following = schedule.cron.next_after(due, self.zone)
+                if following > now:
+                    break
+                missed.append(due)
+                due = following
+            if now - due > self.late_seconds and schedule.if_missed != "run_once":
+                missed.append(due)
             else:
+                # Fresh, or the schedule asked for its newest missed minute to run
+                # late: one booking either way.
                 self.store.book(
                     source=SCHEDULE,
                     name=schedule.name,
@@ -155,7 +170,21 @@ class Clock:
                     reply_to=schedule.reply_to,
                     now=now,
                 )
-            self.store.set_next_due(schedule.name, schedule.cron.next_after(now, self.zone))
+            if missed:
+                log.warning(
+                    "clock: schedule %s was due at %s and the agent was not running (%d missed)",
+                    schedule.name,
+                    cron.describe(missed[-1], self.zone),
+                    len(missed),
+                )
+                self.emit(
+                    "clock_missed",
+                    name=schedule.name,
+                    due=missed[-1],
+                    first=missed[0],
+                    count=len(missed),
+                )
+            self.store.set_next_due(schedule.name, schedule.cron.next_after(due, self.zone))
 
     async def _work(self, booking: Booking) -> None:
         started = self.now()

@@ -1010,6 +1010,15 @@ class ScheduleSpec(_WarnExtra):
         description="slack:<channel id> or slack:<channel id>:<thread ts>; "
         "none = recorded only.",
     )
+    # What to do about a minute that passed while the agent was not running. skip
+    # (cron's answer, the default): report it, never run it; a morning sweep is
+    # pointless in the afternoon. run_once: run the newest missed minute, late,
+    # once, however many were missed; a nightly report nobody got is still wanted.
+    if_missed: Literal["skip", "run_once"] = Field(
+        default="skip",
+        description="A minute that passed while the agent was down: skip (report only) "
+        "or run_once (run the newest one late, once).",
+    )
 
     @field_validator("name")
     @classmethod

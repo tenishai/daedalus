@@ -1326,6 +1326,24 @@
           "default": null,
           "description": "slack:<channel id> or slack:<channel id>:<thread ts>; none = recorded only.",
           "title": "Reply To"
+        },
+        "if_missed": {
+          "anyOf": [
+            {
+              "enum": [
+                "skip",
+                "run_once"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "If Missed",
+          "description": "A minute that passed while the agent was down: skip (report only) or run_once (run the newest one late, once).",
+          "default": "skip"
         }
       },
       "required": [

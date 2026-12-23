@@ -120,8 +120,12 @@ def timer(tmp_path, schedules=(), *, run=None, time=None, **how):
     return made, kept, ran, seen, time
 
 
-def sweep(expr="0 13 * * *", reply_to=None) -> Schedule:
-    return Schedule("sweep", cron.parse(expr), "Sweep the clusters.", reply_to)
+def sweep(expr="0 13 * * *", reply_to=None, if_missed="skip") -> Schedule:
+    return Schedule("sweep", cron.parse(expr), "Sweep the clusters.", reply_to, if_missed)
+
+
+def missed(seen: list[dict]) -> list[dict]:
+    return [e for e in seen if e["kind"] == "clock_missed"]
 
 
 async def settle(clock: Clock):
@@ -156,6 +160,60 @@ async def test_a_minute_that_passed_while_the_agent_was_down_is_missed_not_run(t
     assert ran == []
     assert [(e["kind"], e["name"]) for e in seen] == [("clock_missed", "sweep")]
     assert kept.next_due("sweep") == NOON + 3600 * 25  # and the clock moves on
+
+
+async def test_an_hourly_schedule_down_for_an_hour_runs_once_not_twice(tmp_path):
+    # Due at :05 each hour. The agent dies at 12:04 and is back at 13:04:10, so
+    # its first tick lands at 13:05:10, inside the very minute it should fire.
+    clock, kept, ran, seen, time = timer(tmp_path, [sweep("5 * * * *")])
+    time.now = NOON + 4 * 60
+    await clock.tick()  # learns 12:05
+    time.now = NOON + 3600 + 5 * 60 + 10
+    await clock.tick()
+    await settle(clock)
+    assert [b.due_at for b in ran] == [NOON + 3600 + 5 * 60]  # 13:05 ran, 12:05 did not
+    assert [(e["due"], e["count"]) for e in missed(seen)] == [(NOON + 5 * 60, 1)]
+    assert kept.next_due("sweep") == NOON + 2 * 3600 + 5 * 60  # 14:05, found from 13:05
+
+
+async def test_run_once_runs_the_newest_missed_minute_late_and_only_that_one(tmp_path):
+    # A nightly report at 01:00, down from 00:50 until 09:20 three days later.
+    clock, kept, ran, seen, time = timer(tmp_path, [sweep("0 1 * * *", if_missed="run_once")])
+    await clock.tick()  # learns 01:00 tomorrow
+    time.now = NOON + 3 * 86400 + 9 * 3600 + 20 * 60  # Tuesday 21:20
+    await clock.tick()
+    await settle(clock)
+    # Three 01:00s passed (days 1, 2, 3); the newest runs late, the two older are missed.
+    day = 86400
+    assert [b.due_at for b in ran] == [NOON + 13 * 3600 + 2 * day]
+    assert [(e["first"], e["due"], e["count"]) for e in missed(seen)] == [
+        (NOON + 13 * 3600, NOON + 13 * 3600 + day, 2)
+    ]
+    assert kept.next_due("sweep") == NOON + 13 * 3600 + 3 * day
+
+
+async def test_run_once_with_one_missed_minute_reports_nothing_missed(tmp_path):
+    clock, kept, ran, seen, time = timer(tmp_path, [sweep("5 * * * *", if_missed="run_once")])
+    time.now = NOON + 4 * 60
+    await clock.tick()  # learns 12:05
+    time.now = NOON + 50 * 60  # 12:50: 45 minutes late
+    await clock.tick()
+    await settle(clock)
+    assert [b.due_at for b in ran] == [NOON + 5 * 60]
+    assert missed(seen) == []
+
+
+async def test_a_long_outage_reports_the_missed_minutes_once_with_a_count(tmp_path):
+    clock, kept, ran, seen, time = timer(tmp_path, [sweep("* * * * *")])
+    await clock.tick()  # learns 12:01
+    time.now = NOON + 30 * 60 + 20  # back at 12:30:20
+    await clock.tick()
+    await settle(clock)
+    assert [b.due_at for b in ran] == [NOON + 30 * 60]  # the fresh minute runs
+    assert [(e["first"], e["due"], e["count"]) for e in missed(seen)] == [
+        (NOON + 60, NOON + 29 * 60, 29)
+    ]
+    assert kept.next_due("sweep") == NOON + 31 * 60
 
 
 async def test_while_a_persons_turn_runs_the_booking_waits_for_the_next_tick(tmp_path):

@@ -1499,7 +1499,8 @@ class Agent:
         )
         self._clock_store = ClockStore(path)
         schedules = [
-            Schedule(s.name, cron.parse(s.cron), s.message, s.reply_to) for s in spec.schedules
+            Schedule(s.name, cron.parse(s.cron), s.message, s.reply_to, s.if_missed)
+            for s in spec.schedules
         ]
         return Clock(
             self._clock_store,

@@ -112,6 +112,11 @@ clock:
       cron: "30 8 * * mon-fri"
       message: Sweep the clusters you cover and say what is off, or that nothing is.
       reply_to: slack:C0123456789
+    - name: nightly-report
+      cron: "0 1 * * *"
+      message: Write yesterday's report.
+      reply_to: slack:C0123456789
+      if_missed: run_once          # a missed night still gets its report, once; the default skips
 ```
 
 With `tools.builtin.later: {}` (and `later.*` in `tools.allow`) the agent books its own

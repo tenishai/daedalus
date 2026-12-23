@@ -185,6 +185,11 @@ _EVENT_LINES = {
     ),
     "clock_missed": lambda e: (
         f"[clock] {e.get('name')} was due at {_when(e.get('due'))} and the agent was not running"
+        + (
+            f" ({e['count']} minutes missed since {_when(e.get('first'))})"
+            if e.get("count", 1) > 1
+            else ""
+        )
     ),
     "turn_record_error": lambda e: f"[memory] turn not recorded: {_err(e)}",
     "learnings_error": lambda e: f"[learnings] failed: {_err(e)}",
