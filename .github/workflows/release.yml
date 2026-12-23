@@ -25,9 +25,9 @@
 # base an agent image layers on (docker/Dockerfile's header), and every room config that
 # names it has called it `daedalus-runtime` since the first one.
 #
-# techne and liminal come from checkouts of the tags the Dockerfile
-# pins (TECHNE_VERSION, LIMINAL_VERSION), handed to the build as the named contexts the
-# Dockerfile already takes, so the build needs no index and no token.
+# techne, liminal and daffyne come from checkouts of the tags the Dockerfile
+# pins (TECHNE_VERSION, LIMINAL_VERSION, DAFFYNE_VERSION), handed to the build as the named
+# contexts the Dockerfile already takes, so the build needs no index and no token.
 #
 # To build a tag again, run this workflow from that tag (the tag must contain this file):
 #   gh workflow run release.yml --ref vX.Y.Z
@@ -84,6 +84,7 @@ jobs:
           echo "version=$(sed -nE 's/^__version__ = "([^"]+)"/\1/p' src/daedalus/__init__.py | head -1)" >> "$GITHUB_OUTPUT"
           echo "techne=v$(sed -n 's/^ARG TECHNE_VERSION=//p' docker/Dockerfile)" >> "$GITHUB_OUTPUT"
           echo "liminal=v$(sed -n 's/^ARG LIMINAL_VERSION=//p' docker/Dockerfile)" >> "$GITHUB_OUTPUT"
+          echo "daffyne=v$(sed -n 's/^ARG DAFFYNE_VERSION=//p' docker/Dockerfile)" >> "$GITHUB_OUTPUT"
           echo "day=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
 
       - name: Checkout techne at the tag the Dockerfile pins
@@ -100,6 +101,13 @@ jobs:
           ref: ${{ steps.version.outputs.liminal }}
           path: liminal
 
+      - name: Checkout daffyne at the tag the Dockerfile pins
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: tenishai/daffyne
+          ref: ${{ steps.version.outputs.daffyne }}
+          path: daffyne
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
       - name: Build the arm64 image (never pushed)
@@ -110,6 +118,7 @@ jobs:
           build-contexts: |
             techne=techne
             liminal=liminal
+            daffyne=daffyne
           platforms: linux/arm64
           load: true
           push: false
@@ -174,6 +183,7 @@ jobs:
           echo "day=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
           echo "techne=v$(sed -n 's/^ARG TECHNE_VERSION=//p' docker/Dockerfile)" >> "$GITHUB_OUTPUT"
           echo "liminal=v$(sed -n 's/^ARG LIMINAL_VERSION=//p' docker/Dockerfile)" >> "$GITHUB_OUTPUT"
+          echo "daffyne=v$(sed -n 's/^ARG DAFFYNE_VERSION=//p' docker/Dockerfile)" >> "$GITHUB_OUTPUT"
           mkdir -p ../dist
 
       - name: Checkout techne at the tag the Dockerfile pins
@@ -189,6 +199,13 @@ jobs:
           repository: tenishai/liminal
           ref: ${{ steps.version.outputs.liminal }}
           path: liminal
+
+      - name: Checkout daffyne at the tag the Dockerfile pins
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: tenishai/daffyne
+          ref: ${{ steps.version.outputs.daffyne }}
+          path: daffyne
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
@@ -239,6 +256,7 @@ jobs:
           build-contexts: |
             techne=techne
             liminal=liminal
+            daffyne=daffyne
           load: true
           pull: true
           tags: candidate:release
@@ -294,6 +312,7 @@ jobs:
           build-contexts: |
             techne=techne
             liminal=liminal
+            daffyne=daffyne
           platforms: linux/amd64,linux/arm64
           push: true
           sbom: true
