@@ -366,6 +366,19 @@ class SlackActionsToolProvider:
                 self._icon_url = None
         return await self._slack("chat.postMessage", payload, as_json=True)
 
+    async def post(self, channel: str, text: str, *, thread_ts: str | None = None) -> str:
+        """Post `text` (markdown) in `channel`, in a thread when given, as the
+        agent itself: no "Sent for" line and no channel allowlist, for a reply
+        the clock delivers to the place a schedule names. Returns the first ts."""
+        first: str | None = None
+        for chunk in _chunk_message(to_mrkdwn(text)):
+            body: dict = {"channel": channel, "text": chunk}
+            if thread_ts:
+                body["thread_ts"] = thread_ts
+            sent = await self._send(body)
+            first = first or str(sent.get("ts") or "")
+        return first or ""
+
     # -- the tools ---------------------------------------------------------------
 
     async def _post_message(self, payload: dict) -> str:

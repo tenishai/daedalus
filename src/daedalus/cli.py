@@ -137,6 +137,16 @@ def _err(event: dict, key: str = "error") -> str:
     return _short(redact(str(value)), 500)
 
 
+def _when(stamp) -> str:
+    """A unix time as `2026-12-22 09:00 UTC`, or `?` when it is not one."""
+    try:
+        from daedalus.clock import cron
+
+        return cron.describe(float(stamp))
+    except (TypeError, ValueError):
+        return "?"
+
+
 #: One-line forms for events that are not worth an arm each. Each takes the event
 #: and returns the text after the two-space indent. Anything that carries a person's
 #: words is left out of the line (counts and names only), as for the memory tools.
@@ -163,6 +173,24 @@ _EVENT_LINES = {
     "tool_provider_refused": lambda e: f"[tools] provider(s) refused: {_err(e, 'errors')}",
     "system_task_refused": lambda e: f"[system] refused unknown task {e.get('marker')!r}",
     "journal_error": lambda e: f"[journal] write failed: {_err(e)}",
+    # The clock (clock/timer.py): what ran, what failed, what it was down for.
+    "clock_run": lambda e: (
+        f"[clock] {e.get('name') or 'booking ' + str(e.get('booking'))}: "
+        f"ran in {e.get('seconds')}s, {e.get('where')}"
+    ),
+    "clock_error": lambda e: (
+        f"[clock] {e.get('name') or 'booking ' + str(e.get('booking'))} failed: {_err(e)}"
+        if e.get("name") or e.get("booking")
+        else f"[clock] the tick failed: {_err(e)}"
+    ),
+    "clock_missed": lambda e: (
+        f"[clock] {e.get('name')} was due at {_when(e.get('due'))} and the agent was not running"
+        + (
+            f" ({e['count']} minutes missed since {_when(e.get('first'))})"
+            if e.get("count", 1) > 1
+            else ""
+        )
+    ),
     "turn_record_error": lambda e: f"[memory] turn not recorded: {_err(e)}",
     "learnings_error": lambda e: f"[learnings] failed: {_err(e)}",
     "learnings_blocked": lambda e: f"[learnings] reply blocked by a rule: {_err(e, 'detail')}",

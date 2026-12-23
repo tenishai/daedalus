@@ -535,7 +535,10 @@ class ToolsSpec(_WarnExtra):
             "files.list and files.search; exec: {roots: [...], commands, env, timeout, "
             "max_output} for exec.run, which needs approvals.ceiling.exec: true; "
             "ask: {} for ask.person, which ends the turn input-required with a "
-            "question for a person (list ask.person in tools.allow). "
+            "question for a person (list ask.person in tools.allow); "
+            "later: {} for later.book, later.list and later.cancel, with which the "
+            "agent books itself work at a time that the clock then runs (list later.* "
+            "in tools.allow). "
             "A files root fails the bundle at load when it is /, at or under /proc, "
             "/sys, /dev, /run or /etc, $HOME or a directory above it, or at or under "
             "$TECHNE_HOME. Symlinks are resolved before the check."
@@ -984,6 +987,103 @@ class EngineSpec(_WarnExtra):
     pi: PiSpec = Field(default_factory=PiSpec)
 
 
+_SCHEDULE_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+#: Where a schedule's reply goes: a Slack channel, or a thread in one.
+_REPLY_TO = re.compile(r"^slack:[A-Za-z0-9]+(:[0-9]+\.[0-9]+)?$")
+
+
+class ScheduleSpec(_WarnExtra):
+    """One thing the agent does on a clock: at the minutes `cron` names, in the
+    clock's time zone, the clock hands the agent `message` as a task from the
+    clock and posts the reply to `reply_to` (a Slack channel, `slack:<channel
+    id>`, or a thread, `slack:<channel id>:<thread ts>`); with no `reply_to`
+    the reply is recorded in memory and in the trace only."""
+
+    name: str = Field(description="A short lowercase name, letters, digits and dashes.")
+    cron: str = Field(
+        description="When, as five cron fields (minute hour day month weekday), "
+        "names allowed for month and weekday, or @hourly, @daily, @weekly, @monthly."
+    )
+    message: str = Field(description="What the agent is asked to do, written to it.")
+    reply_to: str | None = Field(
+        default=None,
+        description="slack:<channel id> or slack:<channel id>:<thread ts>; "
+        "none = recorded only.",
+    )
+    # What to do about a minute that passed while the agent was not running. skip
+    # (cron's answer, the default): report it, never run it; a morning sweep is
+    # pointless in the afternoon. run_once: run the newest missed minute, late,
+    # once, however many were missed; a nightly report nobody got is still wanted.
+    if_missed: Literal["skip", "run_once"] = Field(
+        default="skip",
+        description="A minute that passed while the agent was down: skip (report only) "
+        "or run_once (run the newest one late, once).",
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _name_is_a_slug(cls, value: str) -> str:
+        if not _SCHEDULE_NAME.match(value):
+            raise ValueError(
+                f"clock.schedules name {value!r}: use lowercase letters, digits and "
+                "dashes, up to 63 characters"
+            )
+        return value
+
+    @field_validator("cron")
+    @classmethod
+    def _cron_reads(cls, value: str) -> str:
+        from daedalus.clock import cron
+
+        cron.parse(value)  # ValueError says which field is wrong
+        return value.strip()
+
+    @field_validator("reply_to")
+    @classmethod
+    def _reply_to_is_a_place(cls, value: str | None) -> str | None:
+        if value is not None and not _REPLY_TO.match(value):
+            raise ValueError(
+                f"clock.schedules reply_to {value!r}: write slack:<channel id> or "
+                "slack:<channel id>:<thread ts>"
+            )
+        return value
+
+
+class ClockSpec(_WarnExtra):
+    """The agent's clock: schedules it keeps, and when it checks them. Runs only
+    while the agent serves (never in a one-shot run) and starts a booking only
+    when no person's turn is running. The booking store is `clock.db` beside the
+    memory db (or under ~/.cache/daedalus/<name>/ without a techne memory)."""
+
+    schedules: list[ScheduleSpec] = Field(default_factory=list)
+    timezone: str = Field(
+        default="UTC", description="The zone the schedules' times are read in (IANA name)."
+    )
+    tick_seconds: float = Field(
+        default=60.0,
+        ge=5,
+        le=3600,
+        description="How often the clock looks for due work; a schedule fires within this "
+        "of its minute.",
+    )
+
+    @field_validator("timezone")
+    @classmethod
+    def _zone_exists(cls, value: str) -> str:
+        from daedalus.clock import cron
+
+        cron.zone(value)
+        return value
+
+    @model_validator(mode="after")
+    def _names_are_unique(self):
+        names = [s.name for s in self.schedules]
+        repeated = sorted({n for n in names if names.count(n) > 1})
+        if repeated:
+            raise ValueError(f"clock.schedules names repeat: {', '.join(repeated)}")
+        return self
+
+
 class AgentSpec(_WarnExtra):
     """Schema of agent.yaml. Approvals are parsed in v0.1, enforced from v0.2."""
 
@@ -994,6 +1094,7 @@ class AgentSpec(_WarnExtra):
     transports: list[TransportSpec] = Field(default_factory=lambda: [TransportSpec(kind="cli")])
     tools: ToolsSpec = Field(default_factory=ToolsSpec)
     memory: MemorySpec = Field(default_factory=MemorySpec)
+    clock: ClockSpec = Field(default_factory=ClockSpec)
     checkpoints: Literal["none", "sqlite"] = "none"
     approvals: ApprovalsSpec = Field(default_factory=ApprovalsSpec)
     # Per-engine settings. WHICH engine runs the bundle is the operator's choice at

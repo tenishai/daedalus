@@ -276,6 +276,43 @@
       "title": "ClaudeCodeSpec",
       "type": "object"
     },
+    "ClockSpec": {
+      "additionalProperties": true,
+      "description": "The agent's clock: schedules it keeps, and when it checks them. Runs only\nwhile the agent serves (never in a one-shot run) and starts a booking only\nwhen no person's turn is running. The booking store is `clock.db` beside the\nmemory db (or under ~/.cache/daedalus/<name>/ without a techne memory).",
+      "properties": {
+        "schedules": {
+          "items": {
+            "$ref": "#/$defs/ScheduleSpec"
+          },
+          "title": "Schedules",
+          "type": "array"
+        },
+        "timezone": {
+          "default": "UTC",
+          "description": "The zone the schedules' times are read in (IANA name).",
+          "title": "Timezone",
+          "type": "string"
+        },
+        "tick_seconds": {
+          "anyOf": [
+            {
+              "maximum": 3600,
+              "minimum": 5,
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Tick Seconds",
+          "description": "How often the clock looks for due work; a schedule fires within this of its minute.",
+          "default": 60.0
+        }
+      },
+      "title": "ClockSpec",
+      "type": "object"
+    },
     "CloudTrailSpec": {
       "additionalProperties": true,
       "description": "A cloud-lane SIDECAR block (2026-09-03 cloud-access ruling): the\npod's own workload identity federates into an AWS role scoped to one\nCloudTrail Lake event data store -- no stored credential anywhere, and\nthe scoping lives in AWS IAM, not here. Stacks alongside the primary\nprovider exactly like `github`.\n\nTwo ways to a credential. `role_arn`: the pod assumes the role itself\nwith its own cloud identity. `bab_url` + `bab_integration`: the pod asks\nthe room's permission service for a one-hour lease, proving itself with\nthe service account token projected at `bab_token_file` (audience\n`bab`); the service holds the role, checks what this agent was granted\nand names the agent in the session. With both set the lease wins. With\nneither, the block is off.",
@@ -1258,6 +1295,65 @@
       "title": "SamplingSpec",
       "type": "object"
     },
+    "ScheduleSpec": {
+      "additionalProperties": true,
+      "description": "One thing the agent does on a clock: at the minutes `cron` names, in the\nclock's time zone, the clock hands the agent `message` as a task from the\nclock and posts the reply to `reply_to` (a Slack channel, `slack:<channel\nid>`, or a thread, `slack:<channel id>:<thread ts>`); with no `reply_to`\nthe reply is recorded in memory and in the trace only.",
+      "properties": {
+        "name": {
+          "description": "A short lowercase name, letters, digits and dashes.",
+          "title": "Name",
+          "type": "string"
+        },
+        "cron": {
+          "description": "When, as five cron fields (minute hour day month weekday), names allowed for month and weekday, or @hourly, @daily, @weekly, @monthly.",
+          "title": "Cron",
+          "type": "string"
+        },
+        "message": {
+          "description": "What the agent is asked to do, written to it.",
+          "title": "Message",
+          "type": "string"
+        },
+        "reply_to": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "slack:<channel id> or slack:<channel id>:<thread ts>; none = recorded only.",
+          "title": "Reply To"
+        },
+        "if_missed": {
+          "anyOf": [
+            {
+              "enum": [
+                "skip",
+                "run_once"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "If Missed",
+          "description": "A minute that passed while the agent was down: skip (report only) or run_once (run the newest one late, once).",
+          "default": "skip"
+        }
+      },
+      "required": [
+        "name",
+        "cron",
+        "message"
+      ],
+      "title": "ScheduleSpec",
+      "type": "object"
+    },
     "SlackReadSpec": {
       "additionalProperties": true,
       "description": "A read-only SIDECAR block (2026-09-04): the agent may read\nconversation threads from the channels listed here, using the pod's own\nSlack bot token (the transport's env). Slack's channel membership is the\nsecond wall -- history reads fail until a human invites the bot.\n\nThree states, and the difference between the last two is deliberate\n(2026-09-23 operator ruling):\n  - `channels` absent      -> the block is OFF\n  - `channels: []`         -> ON with no allowlist: every channel the app\n                              has been invited to. Inviting the app is\n                              already the human grant; re-typing the IDs\n                              is the same permission asked for twice.\n  - `channels: [C012ABC]`  -> ON, and exactly those channels",
@@ -1403,7 +1499,7 @@
             "additionalProperties": true,
             "type": "object"
           },
-          "description": "Built-in tool groups. files: {roots: [...], max_bytes} for files.read, files.list and files.search; exec: {roots: [...], commands, env, timeout, max_output} for exec.run, which needs approvals.ceiling.exec: true; ask: {} for ask.person, which ends the turn input-required with a question for a person (list ask.person in tools.allow). A files root fails the bundle at load when it is /, at or under /proc, /sys, /dev, /run or /etc, $HOME or a directory above it, or at or under $TECHNE_HOME. Symlinks are resolved before the check.",
+          "description": "Built-in tool groups. files: {roots: [...], max_bytes} for files.read, files.list and files.search; exec: {roots: [...], commands, env, timeout, max_output} for exec.run, which needs approvals.ceiling.exec: true; ask: {} for ask.person, which ends the turn input-required with a question for a person (list ask.person in tools.allow); later: {} for later.book, later.list and later.cancel, with which the agent books itself work at a time that the clock then runs (list later.* in tools.allow). A files root fails the bundle at load when it is /, at or under /proc, /sys, /dev, /run or /etc, $HOME or a directory above it, or at or under $TECHNE_HOME. Symlinks are resolved before the check.",
           "title": "Builtin",
           "type": "object"
         },
@@ -1673,6 +1769,9 @@
     },
     "memory": {
       "$ref": "#/$defs/MemorySpec"
+    },
+    "clock": {
+      "$ref": "#/$defs/ClockSpec"
     },
     "checkpoints": {
       "anyOf": [
