@@ -43,7 +43,7 @@
 # The tags the release workflow checks techne and liminal out at, to hand them in as the
 # named contexts below. The build itself never reads these two: they are the pins, kept
 # beside the floors they satisfy (techne's matches requirements-sources.txt).
-ARG TECHNE_VERSION=0.20.0
+ARG TECHNE_VERSION=0.21.0
 # What gets installed; see the build stage for how to slim an image down.
 ARG DAEDALUS_EXTRAS=a2a,slack,aws,claude-code
 ARG VERTEX=1

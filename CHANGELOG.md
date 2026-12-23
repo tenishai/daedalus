@@ -44,12 +44,13 @@ No bundle or config change is needed; without `clock:` or `tools.builtin.later` 
 
 ### Changed
 
-- **The runtime image pins techne 0.20.0** (was 0.19.1; `requirements-sources.txt` follows).
-  0.20.0 is MIT, on PyPI as `tenish-techne`, and carries the memory fixes behind daedalus 0.12's
-  record-and-filter loop: a consolidate merge keeps its sources' tags, anchor and provenance; a
-  deleted memory is retired behind a tombstone instead of staying current; two processes filling
-  an empty FTS index no longer corrupt it; `techne restore` locks out live writers. The
-  `techne` extra's floor stays 0.19.1 (techne.api). Nothing changes in a bundle.
+- **The runtime image pins techne 0.21.0** (was 0.19.1; `requirements-sources.txt` follows).
+  0.21.0 is MIT and on PyPI as `tenish-techne`, and carries the memory fixes behind daedalus
+  0.12's record-and-filter loop: a consolidate merge keeps its sources' tags, anchor and
+  provenance (techne #1244); two processes filling an empty FTS index no longer corrupt it
+  (#1259); `techne restore` waits for live writers and refuses rather than losing their
+  commits (#1258). The `techne` extra's floor stays 0.19.1 (techne.api). Nothing changes in a
+  bundle. The test suite has passed with 0.21.0 since daedalus 0.16.1.
 
 ## [0.19.1] — 2026-12-23
 
