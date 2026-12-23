@@ -56,7 +56,7 @@ FROM scratch AS liminal
 # bundle's `memory.recall_sources: [daffyne]` works on the room's runtime. A local build
 # names a checkout with `--build-context daffyne=` (`make image DIARY=1`) or asks an
 # index that has it with `--build-arg DIARY=1`; with neither, the image has no reader.
-ARG DAFFYNE_VERSION=0.1.0
+ARG DAFFYNE_VERSION=0.1.1
 FROM scratch AS daffyne
 
 FROM python:3.12-slim AS build

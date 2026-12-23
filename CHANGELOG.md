@@ -34,7 +34,7 @@ No bundle or config change is needed; without `clock:` or `tools.builtin.later` 
 - The task a clock run makes carries `metadata.daedalus_clock` (`task.CLOCK_KEY`) and one
   user message marked as from the clock, `(From your clock, running the schedule <name>.)`.
 - **Every published runtime image carries the diary reader** (#265, second half). `release.yml`
-  checks daffyne out at the tag the Dockerfile pins (`ARG DAFFYNE_VERSION`, 0.1.0) and hands it
+  checks daffyne out at the tag the Dockerfile pins (`ARG DAFFYNE_VERSION`, 0.1.1: MIT, and ad-hoc SQL runs with file and network access off) and hands it
   in as a build context, as it does techne and liminal, so a bundle's
   `memory.recall_sources: [daffyne]` works on the room's runtime without a special image. Until
   now the reader rode only in a local `make image DIARY=1` build, and a room pinned to a
