@@ -877,6 +877,7 @@ async def test_a_router_that_is_late_opens_nothing_and_the_task_goes_on(tmp_path
     assert of(events, "tools_routed") == [
         {"type": "tools_routed", "outcome": "timeout", "picks": [], "opened": []}
     ]
+    await asyncio.sleep(0)  # on Python 3.13.12 and 3.14.3 the cancel lands a loop turn later
     assert cancelled == [True]
     assert not [e for e in of(events, "usage") if e.get("kind")]
     assert of(events, "task_usage")[0]["turns"] == 1
