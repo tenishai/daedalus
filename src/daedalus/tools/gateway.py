@@ -225,9 +225,14 @@ class GatewayToolProvider:
                     f"(HTTP {response.status_code})"
                 )
             error = answer.get("error")
-            if response.status_code == 404 or (
-                error and "session" in str(error.get("message", "")).lower()
-            ):
+            # A mutating tools/call is only resent on HTTP 404 (session gone before
+            # execution); idempotent discovery calls may still reopen on session text.
+            session_dropped = response.status_code == 404 or (
+                method != "tools/call"
+                and error
+                and "session" in str(error.get("message", "")).lower()
+            )
+            if session_dropped:
                 self._session = None
                 if attempt == 1:
                     continue
