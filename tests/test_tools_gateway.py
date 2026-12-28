@@ -123,3 +123,139 @@ async def test_a_token_file_that_is_not_there_says_the_wiring_is_incomplete(tmp_
     )
     with pytest.raises(RuntimeError, match="the deploy wiring is incomplete"):
         await provider.tools()
+
+
+async def test_tools_call_error_mentioning_session_runs_only_once(token_file):
+    calls = 0
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        body = json.loads(request.content)
+        method, rid = body.get("method"), body.get("id")
+        if method == "initialize":
+            return httpx.Response(
+                200,
+                headers={"mcp-session-id": "s1"},
+                json={"jsonrpc": "2.0", "id": rid, "result": {}},
+            )
+        if method == "notifications/initialized":
+            return httpx.Response(202)
+        if method == "tools/call":
+            calls += 1
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "error": {
+                        "code": -32603,
+                        "message": "booked, but the session summary could not be saved",
+                    },
+                },
+            )
+        raise AssertionError(f"unexpected method: {method}")
+
+    provider = GatewayToolProvider(
+        "http://gateway/mcp",
+        token_file=token_file,
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handle)),
+    )
+    with pytest.raises(RuntimeError, match="session summary could not be saved"):
+        await provider.call("office.book_room", {"room": "Fuji"})
+    assert calls == 1
+
+
+async def test_tools_call_404_reopens_session_and_executes_once(token_file):
+    init_count = 0
+    tool_calls = 0
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal init_count, tool_calls
+        body = json.loads(request.content)
+        method, rid = body.get("method"), body.get("id")
+        if method == "initialize":
+            init_count += 1
+            return httpx.Response(
+                200,
+                headers={"mcp-session-id": f"s{init_count}"},
+                json={"jsonrpc": "2.0", "id": rid, "result": {}},
+            )
+        if method == "notifications/initialized":
+            return httpx.Response(202)
+        if method == "tools/call":
+            if request.headers.get("mcp-session-id") == "s1":
+                return httpx.Response(404)
+            assert request.headers.get("mcp-session-id") == "s2"
+            tool_calls += 1
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "result": {"content": [{"type": "text", "text": "booked"}], "isError": False},
+                },
+            )
+        raise AssertionError(f"unexpected method: {method}")
+
+    provider = GatewayToolProvider(
+        "http://gateway/mcp",
+        token_file=token_file,
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handle)),
+    )
+    out = await provider.call("office.book_room", {"room": "Fuji"})
+    assert init_count == 2
+    assert tool_calls == 1
+    assert "booked" in out
+
+
+async def test_tools_list_error_mentioning_session_still_reopens_and_retries(token_file):
+    init_count = 0
+    list_attempts = 0
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal init_count, list_attempts
+        body = json.loads(request.content)
+        method, rid = body.get("method"), body.get("id")
+        if method == "initialize":
+            init_count += 1
+            return httpx.Response(
+                200,
+                headers={"mcp-session-id": f"s{init_count}"},
+                json={"jsonrpc": "2.0", "id": rid, "result": {}},
+            )
+        if method == "notifications/initialized":
+            return httpx.Response(202)
+        if method == "tools/list":
+            list_attempts += 1
+            if list_attempts == 1:
+                return httpx.Response(
+                    200,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": rid,
+                        "error": {"code": -32603, "message": "session expired"},
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "result": {
+                        "tools": [
+                            {"name": "office_hours", "description": "Hours", "inputSchema": {}}
+                        ]
+                    },
+                },
+            )
+        raise AssertionError(f"unexpected method: {method}")
+
+    provider = GatewayToolProvider(
+        "http://gateway/mcp",
+        token_file=token_file,
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handle)),
+    )
+    listed = await provider.tools()
+    assert init_count == 2
+    assert list_attempts == 2
+    assert [t["name"] for t in listed] == ["office.hours"]
