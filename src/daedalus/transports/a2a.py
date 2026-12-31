@@ -34,7 +34,7 @@ import sys
 from collections import OrderedDict
 
 from fastapi import FastAPI, Request  # module imported only when the extra is present
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from daedalus.events import EventBus
 from daedalus.protocols import Handler
@@ -238,6 +238,7 @@ def build_a2a_app(
     trace_content: bool | None = None,
     max_tasks: int = MAX_STORED_TASKS,
     slack=None,
+    metrics=None,
 ) -> FastAPI:
     """Separable from serving so tests drive it with a TestClient.
 
@@ -251,7 +252,12 @@ def build_a2a_app(
     still running is never dropped.
 
     `verifier` (a JwtVerifier, duck-typed) gates both POST surfaces and
-    GET /events when present (#196); the card and healthz GETs stay open.
+    GET /events when present (#196); the card, healthz and metrics GETs stay open.
+
+    `metrics` (the Agent's `daedalus.metrics.Metrics`, duck-typed: `render()`)
+    turns on GET /metrics: what the agent is doing as counts, in the Prometheus
+    text format. It carries names and numbers and no task content, and it is read
+    by a scraper that holds no token, so it is open like /healthz.
     `trace_content` (default: DAEDALUS_TRACE_CONTENT=1) decides whether
     /events carries tool arguments, results and reasoning text.
     """
@@ -385,6 +391,14 @@ def build_a2a_app(
     @app.get("/healthz")
     async def healthz() -> dict:
         return {"status": "ok"}
+
+    if metrics is not None:
+
+        @app.get("/metrics")
+        def metrics_page() -> Response:
+            # A plain def: FastAPI runs it on a worker thread, so reading the
+            # clock's store for the next due times never holds the event loop.
+            return Response(metrics.render(), media_type="text/plain; version=0.0.4; charset=utf-8")
 
     @app.get("/events")
     async def event_stream(request: Request):
@@ -570,6 +584,7 @@ class A2aTransport:
         verifier=None,
         name: str | None = None,
         slack=None,
+        metrics=None,
     ):
         self.name = name  # the bundle, for the open-listener warning (#204)
         # The Slack transport when it takes events over HTTP (kobo#304); the
@@ -580,6 +595,7 @@ class A2aTransport:
         self.port = port
         self.events = events
         self.verifier = verifier
+        self.metrics = metrics
 
     async def serve(self, handler: Handler) -> None:
         import uvicorn
@@ -590,6 +606,7 @@ class A2aTransport:
             events=self.events,
             verifier=self.verifier,
             slack=self.slack,
+            metrics=self.metrics,
         )
         config = uvicorn.Config(app, host=self.host, port=self.port, log_level="warning")
         print(self.listening_line())

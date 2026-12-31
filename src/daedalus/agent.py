@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import time
 import warnings
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -523,11 +524,19 @@ class Agent:
         self._filter_lane = self._filter_lane_from_spec(given=llm_given)
         # Turns running now: the upkeep timer does not start a pass during one.
         self._turns_running = 0
+        # What the agent is doing, counted from the trace (metrics.py) and served on
+        # /metrics by the a2a transport. Before the clock: the clock emits too.
+        from daedalus.metrics import Metrics
+
+        self.metrics = Metrics()
+        self.metrics.running = lambda: self._turns_running
         self._upkeep = self._upkeep_from_spec()
         # The clock (clock/timer.py) and its store, before the tools: later.*
         # books into the store. Both None when the bundle keeps no clock.
         self._clock_store = None
         self._clock = self._clock_from_spec()
+        if self._clock is not None:
+            self.metrics.next_due = self._schedules_next_due
         self.tools = tools if tools is not None else self._tools_from_spec()
         # Which services each conversation has open (tools.defer_over). In this
         # process only, and bounded: see daedalus/tools/open.py.
@@ -607,6 +616,7 @@ class Agent:
         the kaminos trace pane consumes the same events over SSE (/events
         on the a2a transport)."""
         event = {"type": event_type, **fields}
+        self.metrics.observe(event, event_context.get())
         recorder = current_recorder.get()
         if recorder is not None:
             recorder.observe(event)
@@ -1103,10 +1113,20 @@ class Agent:
 
     async def handle_task(self, task: Task) -> Task:
         self._turns_running += 1
+        started = time.monotonic()
+        # How the task ended, for the metrics: its A2A state, `canceled` when the
+        # handler was cancelled, `error` when it raised.
+        outcome = "error"
         try:
-            return await self._handle_task(task)
+            result = await self._handle_task(task)
+            outcome = str(result.state.value) if result.state is not None else "unknown"
+            return result
+        except asyncio.CancelledError:
+            outcome = TaskState.CANCELED.value
+            raise
         finally:
             self._turns_running -= 1
+            self.metrics.task_finished(outcome, time.monotonic() - started)
 
     async def _handle_task(self, task: Task) -> Task:
         # Deferred: matches this file's existing convention of importing
@@ -1511,6 +1531,14 @@ class Agent:
             emit=self._emit,
             busy=lambda: self._turns_running > 0,
         )
+
+    def _schedules_next_due(self) -> dict[str, float]:
+        """Each schedule's next due time, for /metrics. Read when the page is asked for."""
+        clock, store = self._clock, self._clock_store
+        if clock is None or store is None:
+            return {}
+        due = {schedule.name: store.next_due(schedule.name) for schedule in clock.schedules}
+        return {name: when for name, when in due.items() if when is not None}
 
     async def _run_booking(self, booking) -> str:
         """Run one of the clock's bookings as a task from the clock and deliver
@@ -2514,6 +2542,7 @@ class Agent:
                     host=str(options.get("host", "127.0.0.1")),
                     port=int(options.get("port", 9200)),
                     events=self.events,
+                    metrics=self.metrics,
                     verifier=self._a2a_verifier(options.get("auth")),
                     name=self.bundle.spec.name,
                 )
