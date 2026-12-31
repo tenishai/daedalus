@@ -11,6 +11,15 @@ No bundle or config change is needed; without `clock:` or `tools.builtin.later` 
 
 ### Added
 
+- **`GET /metrics`: what the agent is doing, as numbers.** The a2a app serves the agent's own
+  counts in the Prometheus text format, so whatever watches the agent can show its tasks,
+  failures, time, tool calls and schedules beside whether its pod is alive: tasks by how they
+  ended and how long they took, tasks in hand, tool calls by tool and outcome with the time
+  spent in each, model calls and tokens, the limits that cut a task short, and each schedule's
+  runs, last run and next due time. The numbers are counted from the trace stream, so they mean
+  the same thing for every engine. Nothing a person wrote or a tool returned is in them, only
+  names and counts; the page is open like `/healthz`, for a scraper that holds no token. No
+  new dependency, and no bundle or config change.
 - **`clock.schedules`: things the agent does on a clock.** Each entry names a cron expression
   (five fields, month and weekday names, `@daily` and friends; a bad field is refused at load
   with its name), a message, and where the reply goes (`reply_to: slack:<channel id>` or
