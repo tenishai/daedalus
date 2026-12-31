@@ -8,6 +8,10 @@ approval model, and Protocol seams for memory, tools, and checkpoints.
 Run `daedalus guide welcome` for what it can do and every option, from the
 installed package.
 
+> **Part of [Tenish](https://tenish.ai).** daedalus runs on its own. To run agents with every piece wired
+> together, install [bento](https://github.com/tenishai/bento) (one container, on your computer) or
+> [stack](https://github.com/tenishai/stack) (your cluster).
+
 ## Where this fits
 
 **daedalus runs on its own.** Its only dependencies are pydantic, pyyaml,
